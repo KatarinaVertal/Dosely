@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ocean Blue tokens (DESIGN.md section 3.2), used by the pre-Compose window theme and launcher icon. -->
+    <color name="ocean_primary">#FF075985</color>
+    <color name="ocean_on_primary">#FFFFFFFF</color>
+    <color name="ocean_background">#FFF5F9FC</color>
+</resources>

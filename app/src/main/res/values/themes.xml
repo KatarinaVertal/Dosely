@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light-only window theme. Compose applies the Material 3 Ocean Blue theme on top. -->
+    <style name="Theme.Dosely" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/ocean_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
