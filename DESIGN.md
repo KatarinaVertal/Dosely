@@ -1,0 +1,340 @@
+# Dosely — Design Document
+
+## 1. Overview
+
+Implement Dosely, an offline Android app for daily dose schedules, reminders, dose responses, and supply tracking. Read this document together with [PROJECT.md](PROJECT.md) and [SPEC.md](SPEC.md). PROJECT.md defines the technology stack and MVP scope. SPEC.md defines the acceptance criteria and governs observable behavior. Use this design for the screen layout, architecture, persistence, and Android integration. Keep the existing repository setup where it fits these requirements.
+
+## 2. Scope and implementation decisions
+
+- **Kotlin** for developing the Android app.
+- **Android Studio** for building, running, and debugging the app.
+- **Jetpack Compose** for building the user interface.
+- **Room (SQLite)** for storing item details, categories, schedules, reminder settings, dose statuses, and supply tracking data on the device.
+- **Android notification APIs and AlarmManager** for displaying local notifications and scheduling dose reminders, subject to Android system permissions and restrictions.
+- **BroadcastReceiver** for automatically restoring scheduled reminders after a device restart.
+- **Git and GitHub** for version control and hosting the project source code and documentation.
+
+The core features will run on the device without a backend server or an internet connection.
+
+### 2.1 Platform and delivery
+
+Develop Dosely as a native Android app on Windows using Android Studio. Build a debug APK with Gradle and run it on an Android emulator or install it on an Android phone. The core workflow works offline and stores data locally with Room.
+
+## 3. Navigation and screens
+
+### 3.1 Main user flow
+
+Launch into **Today**. Open **My Items → Add item** to create an item and optionally configure a daily schedule and supply. Saved times feed Today and its read-only previews. Dose responses update Today and, when applicable, the tracked count in **Refills**. Open **Item Details** from either list to review the saved settings. Follow [WIREFRAMES.md](WIREFRAMES.md) for screen states, actions, and return destinations.
+
+| Destination | Entry and layout | Actions |
+|---|---|---|
+| Today | Default bottom tab. Show Today followed by five selectable dates in a horizontally scrollable date strip. Current-day rows show local scheduled time, item name and status, ordered by scheduled time. Show a separate Yesterday section only when eligible rows exist. | Taken, Skip, Remind later, or Undo according to the dose state. Future previews have zero dose actions. |
+| My Items | Bottom tab. Place live name search above All, Medication, Supplement, and Other category filters. Show each item's name, category, next scheduled time or **No schedule**, and a notes indicator when notes are present. For scheduled items, show a filled bell when dose reminders are enabled and a crossed-out bell when they are disabled. Hide the bell when the item has no schedule. Show remaining doses when supply tracking is enabled. | Select a row to open Item Details. Use Add item to open the form. Clearing search preserves the selected category. |
+| Item Details | Child screen. Show the saved name, category, notes, sorted daily times, dose-reminder setting, and remaining count and threshold when tracked. Place Delete item here. | **Edit item**, **Add schedule** or **Edit schedule**, and **Edit supply** open the same prefilled form with the relevant section in focus. Allow a manual count update here and in Refills using the same save command. Confirm deletion in a dialog. |
+| Add item / Edit item | One scrollable form. Show name and category first. Use expandable Basic information, Daily schedule, and Supply tracking sections. Basic information contains Name, Category, and Notes. Start with Basic information expanded and the two optional sections collapsed in Add mode. Prefill saved values in Edit mode. | Add or remove time rows with a time picker. Show Dose reminders within Schedule. Show count and threshold when tracking is enabled. Commit the entire form on Save. |
+| Refills | Bottom tab. Render nonempty Low stock, In use, and No schedule groups in that order. Show name and remaining count. Sort each group by count ascending, then name and stable item ID. | Tap the row for Item Details or the pencil for a quick editor with direct entry, **−**, **+**, and **Save**. |
+
+Use the same item ID for navigation, row keys, and every write. Names may repeat. Search with a case-insensitive substring match on the name and combine it with the category predicate. Validate the trimmed name, the category, unique daily times, and the count and threshold fields at save. Accept zero and nonnegative whole numbers within the storage range. Show field errors and keep the draft available on failure. Persist Unicode names and free-text notes. Opening or closing a section does not alter its draft values. Use a concise empty state for each tab and the specified **No matching items** copy for filtered results.
+
+### 3.2 Ocean Blue light theme
+
+Use a light-only Material 3 theme with static colors. The following tokens are proposed defaults.
+
+| Role | Value |
+|---|---|
+| Primary / on primary | `#075985` / `#FFFFFF` |
+| Primary container / on primary container | `#D9F0FF` / `#0B3650` |
+| Background / surface | `#F5F9FC` / `#FFFFFF` |
+| On surface / secondary text | `#142B3A` / `#465D6B` |
+| Error and stock warning text | `#B42318` |
+
+Use standard Material typography, 16 dp screen gutters, and touch targets of at least 48 dp. Allow action buttons to wrap for large text. Use visible labels for dose status, selected dates, destructive actions, and **Out of stock**. In Refills, the **Low stock** heading and highlighted count communicate low stock together. Use text labels and accessibility semantics for state changes and icon-only controls. Keep the date strip and list scrollable on narrow screens.
+
+## 4. Data model and persistence
+
+### 4.1 ER overview
+
+```mermaid
+erDiagram
+    ITEM ||--o{ DAILY_DOSE_TIME : defines
+    ITEM ||--o{ DOSE : owns
+    DAILY_DOSE_TIME o|--o{ DOSE : generates
+    DOSE ||--o| DOSE_REMINDER : has
+    ITEM ||--o{ STOCK_ALERT_EVENT : generates
+```
+
+A dose belongs to exactly one item. Its source daily time is optional so a saved dose can survive removal of that time. A dose has at most one current reminder plan. Pending cancellation records carry Android identities independently of deleted rows.
+
+### 4.2 Schema (SQLite)
+
+Room creates and versions the database. The SQL below defines the logical v1 schema for the Room entities, indexes, foreign keys and repository invariants. Room manages the schema version and foreign-key enforcement. Export the Room schema and use explicit migrations for subsequent versions. Enforce any custom `CHECK` constraints that Room entity annotations cannot express through repository validation within the same write transaction. Store instants as epoch milliseconds and local dates as ISO `YYYY-MM-DD`. Store booleans as 0 or 1.
+
+```sql
+-- Schema v1
+CREATE TABLE items (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    name                    TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    category                TEXT NOT NULL CHECK (category IN ('MEDICATION', 'SUPPLEMENT', 'OTHER')),
+    notes                   TEXT,
+    reminders_enabled       INTEGER NOT NULL DEFAULT 0 CHECK (reminders_enabled IN (0, 1)),
+    has_ever_had_schedule   INTEGER NOT NULL DEFAULT 0 CHECK (has_ever_had_schedule IN (0, 1)),
+    supply_tracking_enabled INTEGER NOT NULL DEFAULT 0 CHECK (supply_tracking_enabled IN (0, 1)),
+    remaining_count         INTEGER CHECK (remaining_count >= 0),
+    low_stock_threshold     INTEGER CHECK (low_stock_threshold >= 0),
+    manual_count_revision   INTEGER NOT NULL DEFAULT 0 CHECK (manual_count_revision >= 0),
+    CHECK (
+        supply_tracking_enabled = 0 OR
+        (remaining_count IS NOT NULL AND low_stock_threshold IS NOT NULL)
+    )
+);
+
+CREATE TABLE daily_dose_times (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    item_id       INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    minute_of_day INTEGER NOT NULL CHECK (minute_of_day BETWEEN 0 AND 1439),
+    active_from   INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX ux_daily_dose_times_item_minute
+    ON daily_dose_times (item_id, minute_of_day);
+
+CREATE TABLE doses (
+    id                                INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    item_id                           INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    daily_dose_time_id                INTEGER REFERENCES daily_dose_times(id) ON DELETE SET NULL,
+    original_date                     TEXT NOT NULL,
+    minute_of_day                     INTEGER NOT NULL CHECK (minute_of_day BETWEEN 0 AND 1439),
+    scheduled_at                      INTEGER NOT NULL,
+    status                            TEXT NOT NULL DEFAULT 'PENDING'
+                                      CHECK (status IN ('PENDING', 'TAKEN', 'MISSED')),
+    responded_at                      INTEGER,
+    response_local_date               TEXT,
+    response_revision                 INTEGER NOT NULL DEFAULT 0 CHECK (response_revision >= 0),
+    stock_deducted                    INTEGER NOT NULL DEFAULT 0 CHECK (stock_deducted IN (0, 1)),
+    manual_count_revision_at_response INTEGER CHECK (manual_count_revision_at_response >= 0),
+    CHECK (
+        (status = 'PENDING' AND responded_at IS NULL AND response_local_date IS NULL) OR
+        (status IN ('TAKEN', 'MISSED') AND responded_at IS NOT NULL AND response_local_date IS NOT NULL)
+    ),
+    CHECK (
+        (stock_deducted = 0 AND manual_count_revision_at_response IS NULL) OR
+        (stock_deducted = 1 AND status = 'TAKEN' AND manual_count_revision_at_response IS NOT NULL)
+    )
+);
+CREATE UNIQUE INDEX ux_doses_item_date_minute ON doses (item_id, original_date, minute_of_day);
+CREATE INDEX ix_doses_date_time ON doses (original_date, scheduled_at);
+CREATE INDEX ix_doses_daily_time ON doses (daily_dose_time_id);
+
+CREATE TABLE dose_reminders (
+    dose_id       INTEGER PRIMARY KEY NOT NULL REFERENCES doses(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL CHECK (kind IN ('SCHEDULED', 'SNOOZED')),
+    due_at        INTEGER NOT NULL,
+    plan_revision INTEGER NOT NULL CHECK (plan_revision > 0),
+    state         TEXT NOT NULL CHECK (state IN ('PENDING', 'PROCESSED', 'CANCELLED'))
+);
+CREATE INDEX ix_dose_reminders_state_due ON dose_reminders (state, due_at);
+
+CREATE TABLE stock_alert_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    item_id       INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    created_at    INTEGER NOT NULL,
+    state         TEXT NOT NULL CHECK (state IN ('PENDING', 'POSTED', 'BLOCKED'))
+);
+CREATE INDEX ix_stock_alert_events_item ON stock_alert_events (item_id);
+CREATE INDEX ix_stock_alert_events_state ON stock_alert_events (state, id);
+
+CREATE TABLE pending_platform_cancellations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('ALARM', 'NOTIFICATION')),
+    platform_key TEXT NOT NULL
+);
+CREATE UNIQUE INDEX ux_pending_platform_cancellations
+    ON pending_platform_cancellations (kind, platform_key);
+```
+
+The database starts with an empty cabinet. The three category labels come from the app. Item names may repeat. Write response and stock changes together. Store the response's local date to support Yesterday visibility after a response. Capture the count revision only when a Taken response deducts a dose.
+
+Advance the reminder plan revision on replacement or cancellation. Keep the latest revision in the reminder row while the dose exists, including after cancellation or processing. A processed notification can still accept an eligible action carrying its current revision. On deletion, record the affected platform keys before cascading, then remove those Android alarms and notifications after commit. Clear cancellation records after successful reconciliation.
+
+### 4.3 Derived concepts (computed, not stored)
+
+| Concept | Definition |
+|---|---|
+| Has schedule | At least one row exists in `daily_dose_times` for the item. |
+| Next scheduled time | Earliest upcoming resolved occurrence from the saved daily times in the device's current zone. |
+| Overdue | A Pending dose whose scheduled instant has passed. |
+| Undo available | A recorded Taken or Missed response with `now < responded_at + 900000`. |
+| Undo restores stock | The response deducted one dose and its saved manual count revision still matches the item's current revision. |
+| Snooze available | A Pending dose for the current local date at or after its scheduled instant, while its item has a schedule and dose reminders enabled. |
+| Today and Yesterday | Current-date occurrences plus eligible prior-date rows. Apply the calendar and Undo rules below. |
+| Future preview | Read-only daily dose projection for one of the next five local calendar dates. |
+| Low stock | Supply tracking is enabled, a schedule exists, and remaining count is at or below threshold. |
+| Out of stock | Supply tracking is enabled, a schedule exists, and remaining count is zero. |
+| Refills group | For tracked items, apply Low stock first, In use for scheduled items above threshold, and No schedule for items without daily times. |
+
+### 4.4 Planning and calendar rules
+
+- Store daily schedules as local wall-clock times. Store the original identity of each occurrence as item, scheduled local date, and time. Resolve the next scheduled instant using the current device time zone. Use one occurrence in a daylight-saving overlap and shift a time in a gap forward by the gap. This is a technical default for ambiguous calendar times.
+- Plan current-day occurrences and a rolling future horizon covering all five preview days. Reconcile from Room on app launch or resume, after changes, and through an AlarmManager maintenance callback before that horizon runs out. Extend the horizon even when the app has no visible activity. When recovering from downtime, fill missing occurrences for Today and Yesterday using the persisted schedule and its activation cutoff. Reconcile elapsed occurrences before applying any schedule edit so removing a time preserves its elapsed occurrences. Apply the original activation cutoff to avoid generating a past dose from a newly created schedule. Separate occurrence reconstruction from notification delivery.
+- A schedule save uses one transaction and one captured time. Preserve elapsed and responded doses, remove affected future pending occurrences, add valid future occurrences for new times and refresh affected reminder plans. Changing a time is a removal plus an addition. Reuse an existing occurrence if an edit would otherwise create a duplicate in the same item/date/time slot. Cancel all scheduled and snoozed plans when the last time is removed. Keep an existing snooze for a preserved elapsed dose when the item still has a schedule and reminders remain enabled.
+- New items start without supply tracking. Enable dose reminders on first schedule creation. Preserve the saved reminder toggle when editing an existing schedule. With an empty schedule, reminders and snooze are unavailable regardless of the stored toggle.
+- Partition Today using local calendar dates. On the current day show all occurrences for that date. Expose a previous-day dose under **Yesterday** if it was pending when that day rolled over or if a response originating on the previous day is still undoable. A dose answered while shown under **Yesterday** stays there through the day. A dose answered before midnight and shown solely for Undo leaves that section on expiry. Any otherwise hidden answered dose remains visible while Undo is valid, including across a second midnight. Identify the original date for carried rows. Reevaluate visibility immediately after Undo, on resume, at midnight and at the expiry deadline.
+- Pending becomes visually **Overdue** when its original scheduled time passes. Snooze retains the original scheduled time and list ordering. Only Skip stores Missed. After the Yesterday display window ends, an unanswered occurrence falls out of the list without a stock change or an automatic status write.
+- During a zone change, preserve recorded and already elapsed occurrences, re-resolve future pending scheduled reminders against the new zone, and retain snooze and Undo deadlines as absolute instants. Recompute the calendar windows immediately. Render preview dates with no mutations available.
+
+## 5. Project structure and internal interfaces
+
+Use one Android app module with Compose Material 3. Use a single activity with a navigation host. Give each screen a ViewModel that exposes immutable UI state and accepts UI events. Observe Room with flows and collect them with lifecycle awareness. Use an application-scoped repository and share the same dose and stock commands between screen events and broadcast receivers. Keep Android scheduling, notification posting, and permission checks behind platform adapters. Use constructor injection and an injectable clock and zone provider. Resolve the current date and zone at use time.
+
+### Package responsibilities
+
+Keep these packages inside the existing app module. Use the repository's existing base package.
+
+| Package | Owns |
+|---|---|
+| `ui` | Compose routes, screen state, ViewModels, forms, and theme. |
+| `domain` | Dose eligibility, date-window projection, reminder planning rules, and stock qualification. Make these functions callable with explicit time and zone inputs. |
+| `data` | Room entities and DAOs, transactional commands, and queries that stream saved state. |
+| `reminders` | AlarmManager adapter, notification posting and settings, Android receivers, and alarm reconciliation. |
+
+### Contracts between packages
+
+| Contract | Inputs and outputs |
+|---|---|
+| Item commands | Accept an item ID and validated form data for edit, or form data for create. Return the saved ID or a validation error. Use the same manual count command from Item Details and Refills. |
+| Dose command | Accept dose ID, action, and the expected revision from the caller. Return applied, stale, or unavailable. Commit dose and stock changes together and persist the Android operations that need reconciliation. |
+| Today projection | Accept saved occurrences, current time and zone, and selected local date. Return ordered rows with status labels, valid actions, and the next time a visible row needs to refresh. |
+| Reminder reconciliation | Compare persisted plans and pending operations with Android alarms and notifications. Use the plan revision to cancel or replace obsolete work on retry. |
+
+Compose and notification receivers call the same transactional commands. The repository reads the clock again at command execution, so a stale screen or notification cannot extend a dose action's eligibility.
+
+## 6. Dose actions and transaction boundaries
+
+| Command | Guard and state change | Reminder effect |
+|---|---|---|
+| Taken | Eligible pending dose. Save Taken, response timestamp and a new response revision. If tracked count is positive, decrement exactly once and save the deduction flag and current manualCountRevision on the same response. | Cancel the reminder plan and dismiss the posted dose notification. |
+| Skip | Eligible pending dose. Save Missed and record the time and response revision. Leave count unchanged. | Same cancellation as Taken. |
+| Remind later | Pending, original scheduled date equals the current local date, now is at or after the scheduled instant, schedule exists, and dose reminders are enabled. Store a snoozed plan due 15 minutes after the action. | Replace the previous plan and dismiss any notification for the occurrence. Apply the in-app availability rule even when Android blocks notification delivery. |
+| Undo | Match the current response revision and require now to be before response time plus 15 minutes. Restore Pending and clear response metadata. Restore exactly one only when that response deducted one and the current manualCountRevision still matches its snapshot. | Keep the reminder cancelled. |
+| Dismiss notification | No response is recorded. | Clear the displayed notification only. |
+
+Accept Taken and Skip only for pending occurrences eligible in Today or Yesterday. Validate Undo independently of the ordinary visibility window. Compare expected response revisions and current notification plan revisions inside the transaction. Advance the response revision on Undo too. Treat a repeated Snooze from an obsolete notification as stale. Fresh in-app Snooze requests can replace a pending snooze.
+
+Use Room transactions to serialize validation with changes to the dose, reminder plan, and item. Treat stale and repeated requests as no-ops. Include stable dose ID and an action revision in notification intents. Validate notification versions and current eligibility at action time so old intents cannot mutate a newly pending dose after Undo. A snoozed notification posting after midnight has only Taken and Skip. A notification initially posted before midnight may still expose an old action until it is refreshed, so the receiver must reject snooze once the original date has passed.
+
+## 7. Supply and low stock
+
+Use a single stock update command for the count field in Item Details and Refills. On a committed manual count update, increment manualCountRevision even when the user explicitly saves the same count. Editing an unrelated field or toggling tracking without editing the count leaves the revision unchanged. Tracking off hides the item from Refills and preserves the count and threshold. Re-enabling preloads both values. Undo can restore the preserved count while tracking is off. Undo preserves every manual count update made after the original response.
+
+Evaluate `trackingEnabled && hasSchedule && remainingCount <= lowStockThreshold` before and after the entire transaction. Dispatch one low stock notification for a false-to-true transition if Android permits posting. Apply this to item creation, schedule edits, count or threshold changes, tracking changes, dose responses and Undo. Treat new items as initially ineligible. A notification blocked by permissions is never replayed simply because permission changed. Scheduled items with tracked count zero still appear in Today with **Out of stock** and retain dose actions and enabled reminders. Show tracked unscheduled items in Refills under **No schedule** with their count and edit action.
+
+Use a durable pending event and a stable notification ID per transition if stock notification dispatch can be interrupted. Mark blocked events complete and make retries idempotent. Persist notification intent before the transaction commits. Perform Android operations after commit, and reconcile from stored state on the next entry point if an operation was interrupted.
+
+## 8. Android alarms and notifications
+
+- Use one-shot AlarmManager alarms for reminder plans. Use an exact alarm when permitted and an inexact best-effort alarm when exact scheduling is unavailable. Catch permission changes between capability check and scheduling. Use explicit, immutable PendingIntents with distinct identities for each dose and plan revision. Cancel using the same identity.
+- Use a BroadcastReceiver for alarm delivery, notification actions, and restoring future reminder plans after boot. Also reconcile scheduled work when the zone or device time changes, when alarm access is granted, and when the app becomes active. At reboot rebuild alarms for future scheduled doses and unexpired snoozes from persisted plans. Expire reminder plans due during downtime without replaying them. A reconciliation pass must leave an already armed, current alarm valid long enough for an ordinary delayed Android callback on a running device.
+- In the alarm receiver, validate the persisted plan, matching revision, dose eligibility and notification permission before posting. Process each plan once. After a successful dose response, dismiss or cancel only that dose's notifications and plans. After deletion, cancel every notification and reminder tied to the deleted item. Stale callbacks for deleted records exit without a write.
+- Create separate channels for dose reminders and low stock. Request the Android notification runtime permission where applicable. When application notifications are blocked and Dose reminders is enabled, show **Notifications are turned off** and **Open settings** below the setting. Refresh permission state on return from settings. If exact alarm access is unavailable, the reminder may be delayed by Android. The in-app schedule, response recording and stock remain usable.
+- Exclude the app's local data from cloud backup and keep the core workflow offline. Keep notifications dismissible. A notification tap can open Today and identify the original dose.
+- Android references for implementation: [Schedule alarms](https://developer.android.com/develop/background-work/services/alarms/schedule), [Exact alarm access](https://developer.android.com/about/versions/14/changes/schedule-exact-alarms), [Notification runtime permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).
+
+## 9. Verification strategy
+
+Use [SPEC.md](SPEC.md) as the test plan. The matrix maps each acceptance criterion to the relevant design sections, a verification scenario and its expected result.
+
+- **Local JVM unit tests.** Use a fake clock and time zone provider for dose planning, Today and Yesterday visibility, date previews, action eligibility, the two 15-minute windows and Low stock qualification. Advance the clock directly.
+- **Room integration tests on Android.** Use a fresh in-memory Room database per test for schedule reconciliation, duplicate actions, stock deductions, Undo after manual edits and low-stock transitions. Use a file-backed test database to verify closing and reopening persistence.
+- **Compose UI tests on Android.** Verify navigation, form validation, search with category filters, Refills grouping and dose action visibility. Compare the main screens against [WIREFRAMES.md](WIREFRAMES.md) on an emulator or phone.
+- **Android system checks on an emulator or phone.** Verify notification permission denial and recovery, reminder delivery and cancellation, actions from notifications, snooze across midnight, time zone changes and reboot recovery. Verify Low stock delivery while dose reminders are off.
+
+### 9.1 Build and test commands
+
+Run these commands from the repository root for the standard `app` module. Use the repository's configured module and task names if they differ. On macOS or Linux, use `./gradlew` in place of `.\gradlew.bat`.
+
+| Purpose | Windows command |
+|---|---|
+| Build the debug APK | `.\gradlew.bat :app:assembleDebug` |
+| Run local unit tests | `.\gradlew.bat :app:testDebugUnitTest` |
+| Run Room and Compose tests on a connected emulator or phone | `.\gradlew.bat :app:connectedDebugAndroidTest` |
+
+Fix failing tests and keep them enabled. Record Android checks that could not be run as pending. Complete them before marking the MVP verified.
+
+### 9.2 Acceptance criteria and verification
+
+| SPEC criterion | Design | Verification | Expected result |
+|---|---|---|---|
+| AC 1.1.1 | Sections 3–5 | Save name/category without notes or schedule. | Item appears in My Items. |
+| AC 1.1.2 | Sections 3–5 | Save and reopen a multiline note. | Free text persists. Scheduling and supply are unaffected. |
+| AC 1.1.3 | Sections 3–5 | Save blank or whitespace name in Add and Edit. | Both forms reject the value. |
+| AC 1.1.4 | Sections 3–5 | Create and edit two items with the same name. | The selected ID alone changes. |
+| AC 1.2.1 | Sections 3–5 | Add unscheduled and reminders-off items in different categories. | All shows both. Category tabs filter correctly. |
+| AC 1.2.2 | Sections 3–5 | Open an item with notes, schedule, reminders and supply. | Details display all saved values. |
+| AC 1.2.3 | Sections 3–5 | Type a mixed-case substring of a name. | Matching rows update as the user types. |
+| AC 1.2.4 | Sections 3–5 | Search within a category, clear the query and search for an absent name. | Category stays selected. Empty result shows No matching items. |
+| AC 1.2.5 | Section 3 | Inspect scheduled and unscheduled items, with reminders and supply tracking on and off, and with and without notes. | Correct icons and remaining dose count appear for each state. Selecting a row opens Item Details. |
+| AC 1.3.1 | Sections 3–5 | Edit fields, clear a note and reopen the app. | Form was prefilled and saved fields remain visible. |
+| AC 1.4.1 | Sections 3–5 | Cancel deletion, then confirm. | Cancel preserves item. Confirm removes dependent rows and reminders. |
+| AC 2.1.1 | Sections 3–4 | Save 06:00 and 22:00, then try a duplicate time. | Two daily occurrences. Duplicate blocked. |
+| AC 2.1.2 | Sections 3–4 | Save a tracked item without a schedule. Also remove a schedule after a dose has elapsed. | My Items and No schedule show the unscheduled item. It creates no new doses or previews. The eligible elapsed dose stays visible and the stock count remains editable. |
+| AC 2.1.3 | Sections 3–4 | Save 08:00 and 20:00 at 14:00. | Only 20:00 today. Both appear tomorrow. |
+| AC 2.2.1 | Sections 4 and 8 | Edit times after one slot elapsed and another was answered early. | Preserve both and update affected future pending doses and reminders. Count stays as saved. |
+| AC 2.2.2 | Sections 4 and 8 | Remove the last time while a dose is snoozed. | Cancel all pending plans. Preserve eligible old rows and move supply to No schedule. |
+| AC 2.3.1 | Section 8 | Enable reminders with required permissions. Schedule two test doses. | Each occurrence delivers its own alert. |
+| AC 2.3.2 | Section 8 | Turn reminders off with ordinary and snoozed plans present. | Both are cancelled. Today still lists the doses. |
+| AC 2.3.3 | Section 8 | Disable app notifications and open an item with reminders on. | Warning and settings shortcut persist. Dose and action availability stay correct. |
+| AC 2.3.4 | Section 8 | Create a first schedule, switch reminders off and edit the times. | First creation defaults on. An edit preserves off. |
+| AC 2.3.5 | Section 8 | Change the device zone with future reminders scheduled. | Future alarms follow the saved local wall-clock times in the new zone. |
+| AC 2.3.6 | Section 8 | Reboot with a future ordinary reminder and an unexpired snooze. | Both are restored from Room without reconfiguration. |
+| AC 2.3.7 | Section 8 | Reboot after ordinary and snoozed deadlines passed during downtime. | Expired alerts are skipped. Eligible unanswered rows show Overdue. |
+| AC 3.1.1 | Sections 3–4 | Open Today with unsorted doses and reminders-off items. | Today opens on the current date and shows all in scheduled-time order. |
+| AC 3.1.2 | Sections 3–4 | Select each of the next five dates. | Each preview shows that day's schedule without actions. |
+| AC 3.1.3 | Sections 3–4 | Advance beyond a Pending dose's time. | Overdue appears. Stored state stays Pending. |
+| AC 3.1.4 | Sections 3–4 | Cross midnight with two unanswered doses. Answer one the next day and cross midnight again. | Yesterday shows original times. Answered row stays through that day. Unanswered row later disappears with Pending and supply unchanged. |
+| AC 3.1.5 | Sections 3–4 | Use a scheduled item with tracked count zero. | Dose shows Out of stock and keeps its enabled reminder. |
+| AC 3.2.1 | Sections 4, 6 and 8 | Take one dose and skip another from supported actions. Reopen app. | Taken and Missed persist and corresponding alarms are cancelled. |
+| AC 3.2.2 | Sections 4, 6 and 8 | Inspect the dose before its time. Advance to its scheduled time and snooze twice. | Taken and Skip are available early. Remind later becomes available at the due instant if reminders are enabled and a schedule exists. Only the replacement alarm is planned for 15 minutes after the last action. The dose stays Pending. |
+| AC 3.2.3 | Sections 4, 6 and 8 | Inspect pending rows with reminders off or schedule removed and an after-midnight snoozed alert. | Eligible actions are Taken and Skip. |
+| AC 3.2.4 | Sections 4, 6 and 8 | Snooze at 23:50, then respond at 00:05. | Action targets the old date and leaves the new day's doses alone. |
+| AC 3.2.5 | Sections 4, 6 and 8 | Swipe away a notification. | Dose stays Pending and count is unchanged. |
+| AC 3.2.6 | Sections 4, 6 and 8 | Skip the 06:00 dose with another due at 22:00. | Later time, response state and reminder remain intact. |
+| AC 3.2.7 | Sections 4, 6 and 8 | Respond from a notification before midnight and restart. Also test a response just before Yesterday expires. | Undo remains through its full 15-minute window and then disappears. |
+| AC 3.2.8 | Sections 4, 6 and 8 | Undo within the window, after expiry, and in an otherwise expired display row. | Only the valid command restores Pending. Old alarm stays cancelled. No-longer-eligible row disappears immediately. |
+| AC 4.1.1 | Sections 3–4 and 7 | Enter zero, a negative, a fraction and an oversized integer. | Valid nonnegative integers save. Invalid input is rejected. |
+| AC 4.1.2 | Sections 3–4 and 7 | Disable tracked supply. | Item disappears from Refills and stays in My Items. |
+| AC 4.1.3 | Sections 3–4 and 7 | Add a plain item, then enable tracking for it without scheduling. | Tracking defaults off. Unscheduled tracking works. |
+| AC 4.1.4 | Sections 3–4 and 7 | Disable and re-enable tracking after saving count and threshold. | Both values are prefilled. |
+| AC 4.2.1 | Sections 3 and 7 | Use tracked scheduled items below, at and above threshold plus an unscheduled item. | Correct group order and zero badge scoped to Low stock. |
+| AC 4.2.2 | Sections 3 and 7 | Mix zero and positive counts within groups. | Counts sort ascending, with zero first in Low stock. |
+| AC 4.2.3 | Sections 3 and 7 | Edit both count entry points in turn and reopen the app. | Views share the saved value and dose statuses stay unchanged. |
+| AC 4.2.4 | Sections 3 and 7 | Inspect Low stock at positive and zero counts, including with large text. | Low counts are highlighted and zero has a visible Out of stock label. |
+| AC 4.3.1 | Sections 6–7 | Send simultaneous Taken commands, test tracking off, then take at zero. | One positive deduction at most. Disabled and zero counts are unchanged. |
+| AC 4.3.2 | Sections 6–7 | Skip, snooze and dismiss on tracked items. | No count changes. |
+| AC 4.3.3 | Sections 6–7 | Undo actual deductions, Skip, zero-count Taken and Taken followed by manual save or tracking toggle. | Only eligible deductions restore one. Manual save wins. Undo can restore preserved stock while tracking is off. |
+| AC 4.4.1 | Sections 7–8 | Enter Low stock with dose reminders off, then repeat with Android notifications blocked. | First transition alerts when permitted. A blocked event is not replayed. |
+| AC 4.4.2 | Sections 7–8 | Cross threshold via count, adding a schedule and raising threshold. | Each new qualification produces one alert. |
+| AC 4.4.3 | Sections 7–8 | Move within Low stock, reach zero at thresholds 3 and 0, and leave/re-enter Low stock. | No repeats in the same interval. A new qualification can alert again. |
+
+## 10. Implementation order
+
+Complete and verify each step before moving on. Use Section 9.2 to select checks for the current step. Report which checks passed and which still require an Android device or emulator.
+
+1. **Set up the Android app shell.** Configure Jetpack Compose, the Ocean Blue light theme, and navigation between Today, My Items, and Refills. Verify that the app launches and each main tab opens.
+2. **Implement Room persistence and item management.** Build the schema and repository, item creation, editing and deletion, input validation, notes, search, and category filters. Verify AC 1.x and persistence. Verify cross-screen deletion and reminder cancellation once those paths are available.
+3. **Implement daily schedule planning.** Use an injectable clock and time zone provider. Generate independent occurrences for each saved time, reconcile edits and preserve eligible past and answered doses. Verify AC 2.1–2.2, including schedule removal with an elapsed dose.
+4. **Build Today and its date views.** Show current-day doses, Yesterday and read-only previews for the next five calendar days. Verify chronological ordering, Overdue display and midnight rollover under AC 3.1. Verify the Out of stock badge after step 6.
+5. **Implement persisted dose actions.** Add Taken, Skip, Remind later and Undo through shared commands. Verify eligibility, both 15-minute windows, Undo after reopening and a Yesterday response just before the second midnight under AC 3.2.
+6. **Implement supply tracking and Refills.** Add grouping, sorting, manual count edits, the Out of stock badge and transactional stock effects. Verify duplicate actions, Undo after manual edits or tracking toggles and Low stock transitions under AC 4.x.
+7. **Connect Android alarms and notifications.** Wire AlarmManager, channels, permissions and receivers to the shared commands. Verify delivery, cancellation, notification actions and Low stock delivery while dose reminders are off.
+8. **Implement and verify reminder recovery.** Restore eligible reminders after restart and reconcile future reminders after time zone changes. On Android verify that expired reminders are skipped and that a snooze at 23:50 can notify at 00:05 for the original occurrence. Complete device verification under AC 2.3, 3.2 and 4.4.
+9. **Run final acceptance verification.** Check all 49 criteria in SPEC.md using the matrix. Run the automated tests and Android device checks before marking the MVP complete.
+
+Scope follows [PROJECT.md](PROJECT.md) and [SPEC.md](SPEC.md). The MVP is an English-language, offline Android app with local storage.
+
+## 11. Risks and accepted trade-offs
+
+| Condition | Design response |
+|---|---|
+| Android restricts or delays alarms | Keep the local timeline and stock available. Validate persisted state before posting and use the permission flows in Section 8. |
+| A process stops between a Room commit and an Android operation | Reconcile persisted pending work with stable identities. Reject stale actions by checking the dose and plan revisions. |
+| The local clock moves or daylight saving changes | Re-resolve future wall-clock times. Store snooze and Undo deadlines as instants. Test overlap and gap behavior with an injected zone provider. |
+| The device is powered off at delivery time | Restore future reminders and unexpired snoozes. Surface eligible unanswered doses through Today and Yesterday. |
