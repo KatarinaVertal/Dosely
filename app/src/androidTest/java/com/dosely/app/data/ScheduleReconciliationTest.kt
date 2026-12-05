@@ -438,6 +438,102 @@ class ScheduleReconciliationTest {
         assertEquals(0, reconciler.reconcileAll().reResolvedDoses)
     }
 
+    // ---- Daylight saving transitions in Room (DESIGN.md 4.4) ------------------------------------------------
+
+    private suspend fun doseOn(id: Long, date: String, minute: Int) = slot(id, date, minute)!!
+
+    @Test
+    fun springForwardGapShiftsTheTimeForwardAndKeepsOneDosePerSlot() = runBlocking {
+        // Europe/Bratislava, 2027-03-28: clocks jump from 02:00 CET to 03:00 CEST; 02:30 does not exist.
+        setNow("2027-03-26T10:00")
+        val id = create(form(150, 480))
+
+        val gap = doseOn(id, "2027-03-28", 150)
+        assertEquals(Instant.parse("2027-03-28T01:30:00Z").toEpochMilli(), gap.scheduledAt) // 03:30 CEST, shifted by the gap
+        assertEquals(Instant.parse("2027-03-28T06:00:00Z").toEpochMilli(), doseOn(id, "2027-03-28", 480).scheduledAt) // 08:00 CEST
+        assertEquals(Instant.parse("2027-03-27T01:30:00Z").toEpochMilli(), doseOn(id, "2027-03-27", 150).scheduledAt) // 02:30 CET
+        assertEquals(Instant.parse("2027-03-29T00:30:00Z").toEpochMilli(), doseOn(id, "2027-03-29", 150).scheduledAt) // 02:30 CEST
+        assertEquals(DoseReminderEntity(gap.id, ReminderKind.SCHEDULED, gap.scheduledAt, 1, ReminderState.PENDING), plan(gap.id))
+        for (date in listOf("2027-03-27", "2027-03-28", "2027-03-29")) assertEquals(listOf(150, 480), minutesOn(id, date))
+
+        // Reconciling before, during and after the transition neither moves nor duplicates the shifted dose.
+        val doseCount = count("SELECT COUNT(*) FROM doses")
+        for (now in listOf("2027-03-27T23:00", "2027-03-28T03:10", "2027-03-28T04:00")) {
+            setNow(now)
+            assertEquals(0, reconciler.reconcileAll().reResolvedDoses)
+        }
+        assertEquals(gap.scheduledAt, doseOn(id, "2027-03-28", 150).scheduledAt)
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE original_date = '2027-03-28' AND minute_of_day = 150"))
+        assertTrue(count("SELECT COUNT(*) FROM doses") >= doseCount)
+    }
+
+    @Test
+    fun fallBackOverlapCreatesOneDoseAtTheEarlierOffset() = runBlocking {
+        // Europe/Bratislava, 2027-10-31: clocks fall back from 03:00 CEST to 02:00 CET; 02:30 happens twice.
+        setNow("2027-10-29T10:00")
+        val id = create(form(150, 480))
+
+        val overlap = doseOn(id, "2027-10-31", 150)
+        assertEquals(Instant.parse("2027-10-31T00:30:00Z").toEpochMilli(), overlap.scheduledAt) // first 02:30, CEST (+02:00)
+        assertEquals(Instant.parse("2027-10-31T07:00:00Z").toEpochMilli(), doseOn(id, "2027-10-31", 480).scheduledAt) // 08:00 CET
+        assertEquals(Instant.parse("2027-11-01T01:30:00Z").toEpochMilli(), doseOn(id, "2027-11-01", 150).scheduledAt) // 02:30 CET
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE original_date = '2027-10-31' AND minute_of_day = 150"))
+        assertEquals(DoseReminderEntity(overlap.id, ReminderKind.SCHEDULED, overlap.scheduledAt, 1, ReminderState.PENDING), plan(overlap.id))
+
+        // Future pending re-resolution keeps the earlier offset.
+        clock.instant = Instant.parse("2027-10-30T12:00:00Z")
+        assertEquals(0, reconciler.reconcileAll().reResolvedDoses)
+        assertEquals(overlap.scheduledAt, doseOn(id, "2027-10-31", 150).scheduledAt)
+
+        // During the second 02:30 (CET) the dose has already elapsed: no second occurrence and no new plan.
+        clock.instant = Instant.parse("2027-10-31T01:40:00Z") // 02:40 CET, after the repeated 02:30
+        reconciler.reconcileAll()
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE original_date = '2027-10-31' AND minute_of_day = 150"))
+        assertEquals(overlap.scheduledAt, doseOn(id, "2027-10-31", 150).scheduledAt)
+        assertEquals(1L, plan(overlap.id)!!.planRevision)
+    }
+
+    // ---- Dose reminders off: no active plans ----------------------------------------------------------------
+
+    private fun activePlans(): Long = count("SELECT COUNT(*) FROM dose_reminders WHERE state = 'PENDING'")
+
+    @Test
+    fun remindersOffCreatesDosesButNoActivePlans() = runBlocking {
+        val id = create(form(480, 1200).copy(remindersEnabled = false))
+        assertEquals(12, doses(id).size)
+        assertEquals(0L, activePlans())
+
+        // Downtime recovery and the rolling horizon add doses, still without active plans.
+        setNow("2026-12-07T12:00")
+        assertTrue(reconciler.reconcileAll().insertedDoses > 0)
+        assertEquals(0L, activePlans())
+        assertEquals(0, reconciler.reconcileAll().createdPlans)
+
+        // A zone change re-resolves future doses without arming plans.
+        clock.zoneId = ZoneId.of("Europe/London")
+        assertTrue(reconciler.reconcileAll().reResolvedDoses > 0)
+        assertEquals(0L, activePlans())
+
+        // Editing the schedule while reminders stay off adds doses for the new time, still without active plans.
+        update(id, form(480, 1200, 1320).copy(remindersEnabled = false))
+        assertTrue(doses(id).any { it.minuteOfDay == 1320 })
+        assertEquals(0L, activePlans())
+        assertEquals(0L, count("SELECT COUNT(*) FROM dose_reminders WHERE kind = 'SNOOZED' AND state = 'PENDING'"))
+    }
+
+    @Test
+    fun remindersOffKeepsOtherItemsPlansUntouched() = runBlocking {
+        val off = create(form(480).copy(remindersEnabled = false))
+        val on = create(form(600))
+        val onPlans = doses(on).map { plan(it.id) }
+        assertTrue(onPlans.all { it?.state == ReminderState.PENDING })
+
+        setNow("2026-12-05T12:00")
+        reconciler.reconcileAll()
+        assertTrue(doses(off).none { dose -> plan(dose.id)?.state == ReminderState.PENDING })
+        assertTrue(doses(on).filter { it.scheduledAt > clock.now().toEpochMilli() }.all { plan(it.id)?.state == ReminderState.PENDING })
+    }
+
     // ---- Deletion ------------------------------------------------------------------------------------------
 
     @Test

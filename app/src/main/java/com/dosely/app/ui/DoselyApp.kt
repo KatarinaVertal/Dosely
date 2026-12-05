@@ -7,9 +7,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -38,6 +47,10 @@ import com.dosely.app.ui.navigation.TopLevelDestination
 import com.dosely.app.ui.refills.RefillsScreen
 import com.dosely.app.ui.today.TodayScreen
 
+const val SCHEDULE_SYNC_ERROR = "Couldn't update your dose schedule. Your saved items are unchanged."
+const val SCHEDULE_SYNC_RETRY = "Retry"
+const val SCHEDULE_SYNC_SNACKBAR_TAG = "schedule_sync_snackbar"
+
 /**
  * App shell: bottom navigation between Today, My Items and Refills plus the navigation host.
  * Item Details and the Add / Edit form are child screens without the bottom bar.
@@ -62,8 +75,25 @@ fun DoselyApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val showBottomBar = backStackEntry?.destination.isTopLevel()
 
+    // A failed launch / resume reconciliation keeps the app open and the saved data unchanged; tell the user
+    // briefly and offer Retry (DESIGN.md section 8). A later successful pass dismisses the message.
+    val syncFailure by container.scheduleSync.failure.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(syncFailure) {
+        if (syncFailure != null) {
+            val result = snackbarHostState.showSnackbar(
+                message = SCHEDULE_SYNC_ERROR,
+                actionLabel = SCHEDULE_SYNC_RETRY,
+                duration = SnackbarDuration.Indefinite,
+            )
+            if (result == SnackbarResult.ActionPerformed) scope.launch { container.scheduleSync.run() }
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.testTag(SCHEDULE_SYNC_SNACKBAR_TAG)) },
         bottomBar = {
             if (showBottomBar) DoselyBottomBar(currentDestination = backStackEntry?.destination, onSelect = navigateToTab)
         },

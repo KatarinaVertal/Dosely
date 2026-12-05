@@ -25,10 +25,11 @@ class MainActivity : ComponentActivity() {
     /**
      * Launch and resume: rebuild occurrences from Room (downtime recovery for Today and Yesterday, the rolling
      * five-day horizon and zone re-resolution, DESIGN.md section 4.4). Room runs the transaction off the main thread.
+     * A failed pass is rolled back and reported in the UI with Retry instead of crashing; every resume retries.
      */
     override fun onResume() {
         super.onResume()
-        val reconciler = (application as DoselyApplication).container.scheduleReconciler
-        lifecycleScope.launch { reconciler.reconcileAll() }
+        val sync = (application as DoselyApplication).container.scheduleSync
+        lifecycleScope.launch { sync.run() }
     }
 }
