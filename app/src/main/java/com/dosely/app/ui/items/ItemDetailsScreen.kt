@@ -1,0 +1,230 @@
+package com.dosely.app.ui.items
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dosely.app.R
+import com.dosely.app.domain.Item
+import com.dosely.app.ui.components.ChildTopBar
+import com.dosely.app.ui.components.formatMinuteOfDay
+import com.dosely.app.ui.components.is24HourClock
+import com.dosely.app.ui.navigation.FormSection
+import com.dosely.app.ui.theme.DoselyDimens
+
+object ItemDetailsTags {
+    const val SCREEN = "screen_item_details"
+    const val DELETE = "item_details_delete"
+    const val DELETE_DIALOG = "item_details_delete_dialog"
+    const val CONFIRM_DELETE = "item_details_confirm_delete"
+    const val CANCEL_DELETE = "item_details_cancel_delete"
+    const val EDIT_ITEM = "item_details_edit_item"
+    const val EDIT_SCHEDULE = "item_details_edit_schedule"
+    const val EDIT_SUPPLY = "item_details_edit_supply"
+}
+
+@Composable
+fun ItemDetailsRoute(
+    viewModel: ItemDetailsViewModel,
+    onBack: () -> Unit,
+    onEdit: (FormSection) -> Unit,
+    onDeleted: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    ItemDetailsScreen(
+        state = state,
+        onBack = onBack,
+        onEdit = onEdit,
+        onConfirmDelete = { viewModel.delete(onDeleted) },
+    )
+}
+
+/** Item Details (WIREFRAMES.md): saved values, edit actions and Delete item with confirmation. */
+@Composable
+fun ItemDetailsScreen(
+    state: ItemDetailsUiState,
+    onBack: () -> Unit,
+    onEdit: (FormSection) -> Unit,
+    onConfirmDelete: () -> Unit,
+) {
+    val item = (state as? ItemDetailsUiState.Loaded)?.item
+    if (state is ItemDetailsUiState.Missing) {
+        // Deleted elsewhere or a stale link: return to the list it was opened from.
+        LaunchedEffect(Unit) { onBack() }
+    }
+    Scaffold(
+        topBar = { ChildTopBar(title = item?.name ?: "", onBack = onBack) },
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        modifier = Modifier.testTag(ItemDetailsTags.SCREEN),
+    ) { padding ->
+        if (item != null) {
+            ItemDetailsContent(
+                item = item,
+                onEdit = onEdit,
+                onConfirmDelete = onConfirmDelete,
+                modifier = Modifier.padding(padding),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ItemDetailsContent(
+    item: Item,
+    onEdit: (FormSection) -> Unit,
+    onConfirmDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    val is24Hour = is24HourClock()
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(DoselyDimens.ScreenGutter),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        DetailsSection("Basic information") {
+            LabeledValue("Category", item.category.label)
+            LabeledValue("Notes", item.notes ?: "No notes")
+        }
+        DetailsSection("Daily schedule") {
+            if (item.hasSchedule) {
+                LabeledValue("Dose times", item.dailyTimes.joinToString(", ") { formatMinuteOfDay(it, is24Hour) })
+                LabeledValue("Dose reminders", if (item.remindersEnabled) "On" else "Off")
+            } else {
+                Text("No schedule", style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        DetailsSection("Supply tracking") {
+            if (item.supplyTrackingEnabled) {
+                LabeledValue("Remaining doses", item.remainingCount?.toString() ?: "")
+                LabeledValue("Low stock threshold", item.lowStockThreshold?.toString() ?: "")
+            } else {
+                Text("Supply tracking is off", style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            OutlinedButton(
+                onClick = { onEdit(FormSection.BASIC) },
+                modifier = Modifier
+                    .heightIn(min = DoselyDimens.MinTouchTarget)
+                    .testTag(ItemDetailsTags.EDIT_ITEM),
+            ) { Text("Edit item") }
+            OutlinedButton(
+                onClick = { onEdit(FormSection.SCHEDULE) },
+                modifier = Modifier
+                    .heightIn(min = DoselyDimens.MinTouchTarget)
+                    .testTag(ItemDetailsTags.EDIT_SCHEDULE),
+            ) { Text(if (item.hasSchedule) "Edit schedule" else "Add schedule") }
+            OutlinedButton(
+                onClick = { onEdit(FormSection.SUPPLY) },
+                modifier = Modifier
+                    .heightIn(min = DoselyDimens.MinTouchTarget)
+                    .testTag(ItemDetailsTags.EDIT_SUPPLY),
+            ) { Text("Edit supply") }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        TextButton(
+            onClick = { confirmDelete = true },
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier
+                .heightIn(min = DoselyDimens.MinTouchTarget)
+                .testTag(ItemDetailsTags.DELETE),
+        ) {
+            Icon(painterResource(R.drawable.ic_delete), contentDescription = null)
+            Spacer(Modifier.size(8.dp))
+            Text("Delete item")
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete item?") },
+            text = { Text("${item.name} and its schedule, dose records and supply will be removed.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onConfirmDelete()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag(ItemDetailsTags.CONFIRM_DELETE),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDelete = false },
+                    modifier = Modifier.testTag(ItemDetailsTags.CANCEL_DELETE),
+                ) { Text("Cancel") }
+            },
+            modifier = Modifier.testTag(ItemDetailsTags.DELETE_DIALOG),
+        )
+    }
+}
+
+@Composable
+private fun DetailsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { heading() },
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun LabeledValue(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+    }
+}

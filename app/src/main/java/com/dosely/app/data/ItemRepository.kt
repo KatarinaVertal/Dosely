@@ -1,0 +1,143 @@
+package com.dosely.app.data
+
+import androidx.room.withTransaction
+import com.dosely.app.domain.Item
+import com.dosely.app.domain.ItemForm
+import com.dosely.app.domain.ItemFormErrors
+import com.dosely.app.domain.ItemFormValidator
+import com.dosely.app.domain.ItemValidation
+import com.dosely.app.domain.TimeProvider
+import com.dosely.app.domain.ValidItem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+sealed interface ItemSaveResult {
+    data class Saved(val id: Long) : ItemSaveResult
+    data class Invalid(val errors: ItemFormErrors) : ItemSaveResult
+    data object NotFound : ItemSaveResult
+}
+
+/**
+ * Application-scoped item commands and queries (DESIGN.md section 5, "Item commands"). Every write
+ * validates the form and changes the item and its daily times in one Room transaction. The clock is
+ * read at command execution.
+ */
+class ItemRepository(
+    private val database: DoselyDatabase,
+    private val timeProvider: TimeProvider,
+) {
+    private val dao = database.itemDao()
+
+    fun observeItems(): Flow<List<Item>> =
+        dao.observeItemsWithTimes().map { rows -> rows.map { it.toDomain() } }
+
+    fun observeItem(id: Long): Flow<Item?> =
+        dao.observeItemWithTimes(id).map { it?.toDomain() }
+
+    /** Creates an item from form data. Returns the new ID or the field errors. */
+    suspend fun createItem(form: ItemForm): ItemSaveResult = database.withTransaction {
+        val valid = when (val result = ItemFormValidator.validate(form)) {
+            is ItemValidation.Invalid -> return@withTransaction ItemSaveResult.Invalid(result.errors)
+            is ItemValidation.Valid -> result.item
+        }
+        val now = timeProvider.now().toEpochMilli()
+        val hasSchedule = valid.dailyTimes.isNotEmpty()
+        val id = dao.insertItem(
+            ItemEntity(
+                name = valid.name,
+                category = valid.category,
+                notes = valid.notes,
+                // Dose reminders default on with the first schedule; the form carries that default.
+                remindersEnabled = hasSchedule && valid.remindersEnabled,
+                hasEverHadSchedule = hasSchedule,
+                supplyTrackingEnabled = valid.supplyTrackingEnabled,
+                remainingCount = valid.remainingCount,
+                lowStockThreshold = valid.lowStockThreshold,
+                manualCountRevision = 0,
+            ),
+        )
+        dao.insertDailyTimes(valid.dailyTimes.map { DailyDoseTimeEntity(itemId = id, minuteOfDay = it, activeFrom = now) })
+        ItemSaveResult.Saved(id)
+    }
+
+    /** Commits the whole edit form for [id]. Returns the same ID, the field errors, or NotFound. */
+    suspend fun updateItem(id: Long, form: ItemForm): ItemSaveResult = database.withTransaction {
+        val valid = when (val result = ItemFormValidator.validate(form)) {
+            is ItemValidation.Invalid -> return@withTransaction ItemSaveResult.Invalid(result.errors)
+            is ItemValidation.Valid -> result.item
+        }
+        val existing = dao.getItem(id) ?: return@withTransaction ItemSaveResult.NotFound
+        val now = timeProvider.now().toEpochMilli()
+
+        replaceDailyTimes(id, valid.dailyTimes, now)
+        dao.updateItem(merge(existing, valid))
+        ItemSaveResult.Saved(id)
+    }
+
+    /** Deletes the item; its daily times, doses, reminder plans and stock events cascade with it. */
+    suspend fun deleteItem(id: Long): Boolean = database.withTransaction {
+        dao.deleteItem(id) > 0
+    }
+
+    /** Keeps unchanged time rows (and their activation cutoff), removes dropped times and adds new ones. */
+    private suspend fun replaceDailyTimes(itemId: Long, newTimes: List<Int>, now: Long) {
+        val oldMinutes = dao.getDailyTimes(itemId).map { it.minuteOfDay }.toSet()
+        val newMinutes = newTimes.toSet()
+        val removed = (oldMinutes - newMinutes).toList()
+        if (removed.isNotEmpty()) dao.deleteDailyTimes(itemId, removed)
+        val added = (newMinutes - oldMinutes).sorted()
+        if (added.isNotEmpty()) {
+            dao.insertDailyTimes(added.map { DailyDoseTimeEntity(itemId = itemId, minuteOfDay = it, activeFrom = now) })
+        }
+    }
+
+    private fun merge(existing: ItemEntity, valid: ValidItem): ItemEntity {
+        val hasSchedule = valid.dailyTimes.isNotEmpty()
+        // Supply tracking off preserves the last saved count and threshold (DESIGN.md section 7).
+        val tracking = valid.supplyTrackingEnabled
+        val countRevision = if (tracking && valid.remainingCountEdited) {
+            existing.manualCountRevision + 1
+        } else {
+            existing.manualCountRevision
+        }
+        // [existing] is the row re-read inside this transaction. The form captured its count and threshold when
+        // it opened, so an unedited field keeps the current stored value instead of rolling back a newer change.
+        // The form value is used only when the user edited the field or nothing is stored yet (first enabling).
+        val remainingCount = when {
+            !tracking -> existing.remainingCount
+            valid.remainingCountEdited || existing.remainingCount == null -> valid.remainingCount
+            else -> existing.remainingCount
+        }
+        val lowStockThreshold = when {
+            !tracking -> existing.lowStockThreshold
+            valid.lowStockThresholdEdited || existing.lowStockThreshold == null -> valid.lowStockThreshold
+            else -> existing.lowStockThreshold
+        }
+        return existing.copy(
+            name = valid.name,
+            category = valid.category,
+            notes = valid.notes,
+            // With an empty schedule the stored toggle is kept so a later schedule preserves it.
+            remindersEnabled = if (hasSchedule) valid.remindersEnabled else existing.remindersEnabled,
+            hasEverHadSchedule = existing.hasEverHadSchedule || hasSchedule,
+            supplyTrackingEnabled = tracking,
+            remainingCount = remainingCount,
+            lowStockThreshold = lowStockThreshold,
+            manualCountRevision = countRevision,
+        )
+    }
+}
+
+internal fun ItemWithTimes.toDomain(): Item = Item(
+    id = item.id,
+    name = item.name,
+    category = item.category,
+    notes = item.notes,
+    remindersEnabled = item.remindersEnabled,
+    hasEverHadSchedule = item.hasEverHadSchedule,
+    supplyTrackingEnabled = item.supplyTrackingEnabled,
+    remainingCount = item.remainingCount,
+    lowStockThreshold = item.lowStockThreshold,
+    manualCountRevision = item.manualCountRevision,
+    dailyTimes = dailyTimes.map { it.minuteOfDay }.sorted(),
+)

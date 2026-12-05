@@ -1,5 +1,6 @@
 package com.dosely.app.ui
 
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -12,21 +13,40 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.dosely.app.ui.items.MyItemsScreen
+import androidx.navigation.navArgument
+import com.dosely.app.AppContainer
+import com.dosely.app.ui.items.ItemDetailsRoute
+import com.dosely.app.ui.items.ItemDetailsViewModel
+import com.dosely.app.ui.items.ItemFormRoute
+import com.dosely.app.ui.items.ItemFormViewModel
+import com.dosely.app.ui.items.MyItemsRoute
+import com.dosely.app.ui.items.MyItemsViewModel
+import com.dosely.app.ui.navigation.FormSection
+import com.dosely.app.ui.navigation.ItemRoutes
 import com.dosely.app.ui.navigation.TopLevelDestination
 import com.dosely.app.ui.refills.RefillsScreen
 import com.dosely.app.ui.today.TodayScreen
 
-/** App shell: bottom navigation between Today, My Items and Refills plus the navigation host. */
+/**
+ * App shell: bottom navigation between Today, My Items and Refills plus the navigation host.
+ * Item Details and the Add / Edit form are child screens without the bottom bar.
+ */
 @Composable
-fun DoselyApp(navController: NavHostController = rememberNavController()) {
+fun DoselyApp(
+    container: AppContainer,
+    navController: NavHostController = rememberNavController(),
+) {
     val navigateToTab: (TopLevelDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -34,38 +54,90 @@ fun DoselyApp(navController: NavHostController = rememberNavController()) {
             restoreState = true
         }
     }
+    // Pops only when the entry is still on top, so a double callback cannot leave the list as well.
+    val popIfCurrent: (NavBackStackEntry) -> Unit = { entry ->
+        if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack()
+    }
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val showBottomBar = backStackEntry?.destination.isTopLevel()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            DoselyBottomBar(navController = navController, onSelect = navigateToTab)
+            if (showBottomBar) DoselyBottomBar(currentDestination = backStackEntry?.destination, onSelect = navigateToTab)
         },
     ) { innerPadding ->
         NavHost(
             navController = navController,
             startDestination = TopLevelDestination.START.route,
-            modifier = Modifier.padding(innerPadding),
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
         ) {
             composable(TopLevelDestination.TODAY.route) {
                 TodayScreen(onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) })
             }
             composable(TopLevelDestination.MY_ITEMS.route) {
-                MyItemsScreen()
+                MyItemsRoute(
+                    viewModel = viewModel(factory = MyItemsViewModel.factory(container)),
+                    onOpenItem = { id -> navController.navigate(ItemRoutes.details(id)) },
+                    onAddItem = { navController.navigate(ItemRoutes.ADD) { launchSingleTop = true } },
+                )
             }
             composable(TopLevelDestination.REFILLS.route) {
                 RefillsScreen(onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) })
+            }
+            composable(
+                route = ItemRoutes.DETAILS,
+                arguments = listOf(navArgument(ItemRoutes.ARG_ITEM_ID) { type = NavType.LongType }),
+            ) { entry ->
+                val itemId = entry.arguments!!.getLong(ItemRoutes.ARG_ITEM_ID)
+                ItemDetailsRoute(
+                    viewModel = viewModel(factory = ItemDetailsViewModel.factory(container, itemId)),
+                    onBack = { popIfCurrent(entry) },
+                    onEdit = { section -> navController.navigate(ItemRoutes.edit(itemId, section)) { launchSingleTop = true } },
+                    // Returns to the list the item was opened from.
+                    onDeleted = { popIfCurrent(entry) },
+                )
+            }
+            composable(ItemRoutes.ADD) { entry ->
+                ItemFormRoute(
+                    viewModel = viewModel(factory = ItemFormViewModel.factory(container, null, FormSection.BASIC)),
+                    onClose = { popIfCurrent(entry) },
+                    onSaved = { popIfCurrent(entry) },
+                )
+            }
+            composable(
+                route = ItemRoutes.EDIT,
+                arguments = listOf(
+                    navArgument(ItemRoutes.ARG_ITEM_ID) { type = NavType.LongType },
+                    navArgument(ItemRoutes.ARG_SECTION) {
+                        type = NavType.StringType
+                        defaultValue = FormSection.BASIC.name
+                    },
+                ),
+            ) { entry ->
+                val itemId = entry.arguments!!.getLong(ItemRoutes.ARG_ITEM_ID)
+                val section = FormSection.valueOf(entry.arguments?.getString(ItemRoutes.ARG_SECTION) ?: FormSection.BASIC.name)
+                ItemFormRoute(
+                    viewModel = viewModel(factory = ItemFormViewModel.factory(container, itemId, section)),
+                    onClose = { popIfCurrent(entry) },
+                    onSaved = { popIfCurrent(entry) },
+                )
             }
         }
     }
 }
 
+private fun NavDestination?.isTopLevel(): Boolean =
+    this == null || TopLevelDestination.entries.any { destination -> hierarchy.any { it.route == destination.route } }
+
 @Composable
 private fun DoselyBottomBar(
-    navController: NavHostController,
+    currentDestination: NavDestination?,
     onSelect: (TopLevelDestination) -> Unit,
 ) {
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentDestination = backStackEntry?.destination
     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
         TopLevelDestination.entries.forEach { destination ->
             val selected = currentDestination?.hierarchy?.any { it.route == destination.route } == true
