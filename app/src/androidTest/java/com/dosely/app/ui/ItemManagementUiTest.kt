@@ -2,6 +2,8 @@ package com.dosely.app.ui
 
 import android.content.Context
 import android.text.format.DateFormat
+import android.util.Log
+import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.Key
@@ -36,6 +38,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.dosely.app.AppContainer
 import com.dosely.app.FakeTimeProvider
 import com.dosely.app.InMemoryDatabaseRule
@@ -61,6 +65,8 @@ import org.junit.runner.RunWith
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+
+private const val TYPING_LOG_TAG = "DoselySearchTyping"
 
 /**
  * Compose UI tests for item management on a fresh in-memory database: navigation, the Add / Edit form
@@ -747,6 +753,39 @@ class ItemManagementUiTest {
         seed(ItemForm(name = "Ibuprofen", category = ItemCategory.MEDICATION)),
     )
 
+    /**
+     * True once the search field has Compose focus, this test's resumed window has input focus, and the input
+     * method serves an open connection to the focused view of that window. Checking the window as well keeps a
+     * connection left over from the previous test's activity from counting as ready.
+     */
+    private fun searchFieldReadyForKeyEvents(): Boolean {
+        val focused = composeRule.onNodeWithTag(MyItemsTags.SEARCH).fetchSemanticsNode()
+            .config.getOrNull(SemanticsProperties.Focused) == true
+        if (!focused) return false
+        var connected = false
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val activity = ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(Stage.RESUMED).singleOrNull() ?: return@runOnMainSync
+            val decor = activity.window.decorView
+            val focusedView = decor.findFocus() ?: return@runOnMainSync
+            val imm = activity.getSystemService(InputMethodManager::class.java)
+            connected = decor.hasWindowFocus() && imm.isActive(focusedView) && imm.isAcceptingText
+        }
+        return connected
+    }
+
+    // A click and waitForIdle settle Compose, but the IME binds its input connection to the newly focused field
+    // asynchronously. A key injected before that binding is finished can be dropped, so the test waits for focus and
+    // the open connection before typing. The typing itself stays one fast, uninterrupted burst.
+    private fun focusSearchFieldForKeyEvents(round: Int) {
+        composeRule.onNodeWithTag(MyItemsTags.SEARCH).performClick()
+        composeRule.waitForIdle()
+        val readyAfterIdle = searchFieldReadyForKeyEvents()
+        composeRule.waitUntil(5_000) { searchFieldReadyForKeyEvents() }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        Log.i(TYPING_LOG_TAG, "round=$round readyRightAfterClickAndIdle=$readyAfterIdle")
+    }
+
     // AC 1.2.3 / 1.2.4. Real key events injected back to back through the Android input pipeline, repeated several
     // times. Every round must keep the exact text and rows. The Compose test rule drives frames itself, so the
     // real-frame race regression lives in SearchFastTypingTest.
@@ -757,9 +796,8 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(ibuprofen))
 
-        repeat(5) {
-            composeRule.onNodeWithTag(MyItemsTags.SEARCH).performClick()
-            composeRule.waitForIdle()
+        repeat(5) { round ->
+            focusSearchFieldForKeyEvents(round)
             InstrumentationRegistry.getInstrumentation().sendStringSync(fastInput)
             assertSearchTextIs(fastInput)
             assertRowsAre(exact, longer)
