@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -58,6 +59,18 @@ class TodayViewModel(
     private val selectedDate = MutableStateFlow<LocalDate?>(null)
     private val refreshRequests = MutableStateFlow(0L)
     private var lastProjectedToday: LocalDate? = null
+    private var actionFailures = 0L
+    private val _actionFailure = MutableStateFlow<Long?>(null)
+
+    /**
+     * A new value each time a dose action's write actually fails, so Today can show a brief message once
+     * (DESIGN.md section 6). Stale or no longer eligible requests are not failures. Null once the message was shown.
+     */
+    val actionFailure: StateFlow<Long?> = _actionFailure.asStateFlow()
+
+    fun onActionFailureShown() {
+        _actionFailure.value = null
+    }
 
     val uiState: StateFlow<TodayUiState> = refreshRequests
         .flatMapLatest { queryWindows() }
@@ -100,6 +113,7 @@ class TodayViewModel(
             } catch (e: Exception) {
                 // The transaction rolled back; the saved dose and stock are unchanged and the row stays as it was.
                 Log.w(TAG, "Dose action $action failed for dose ${row.doseId}", e)
+                _actionFailure.value = ++actionFailures
             }
         }
     }

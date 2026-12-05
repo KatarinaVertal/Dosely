@@ -19,9 +19,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -47,6 +50,7 @@ import com.dosely.app.ui.components.formatMinuteOfDay
 import com.dosely.app.ui.components.is24HourClock
 import com.dosely.app.ui.navigation.TopLevelDestination
 import com.dosely.app.ui.theme.DoselyDimens
+import kotlinx.coroutines.flow.filterNotNull
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -72,13 +76,26 @@ private val originalDateFormat = DateTimeFormatter.ofPattern("EEE, d MMM", Local
 
 fun todayHeaderDate(date: LocalDate): String = date.format(headerDateFormat)
 
+/** Brief message after a dose action's write actually failed (DESIGN.md section 6). */
+const val DOSE_ACTION_SAVE_ERROR = "Your change wasn't saved. Try again."
+
 @Composable
 fun TodayRoute(
     viewModel: TodayViewModel,
     onGoToMyItems: () -> Unit,
     modifier: Modifier = Modifier,
+    snackbarHostState: SnackbarHostState? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // A failed action write shows a short, non-blocking message once; the dose stays as it was. Collecting (rather
+    // than keying an effect on the value) keeps marking the failure as shown from cancelling the snackbar itself.
+    LaunchedEffect(viewModel, snackbarHostState) {
+        if (snackbarHostState == null) return@LaunchedEffect
+        viewModel.actionFailure.filterNotNull().collect {
+            viewModel.onActionFailureShown()
+            snackbarHostState.showSnackbar(DOSE_ACTION_SAVE_ERROR, duration = SnackbarDuration.Short)
+        }
+    }
     // Re-evaluate the calendar windows on resume and immediately after a device time or zone change
     // (DESIGN.md section 4.4).
     LifecycleResumeEffect(viewModel) {

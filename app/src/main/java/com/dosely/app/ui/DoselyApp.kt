@@ -110,6 +110,7 @@ fun DoselyApp(
                 TodayRoute(
                     viewModel = viewModel(factory = TodayViewModel.factory(container)),
                     onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) },
+                    snackbarHostState = snackbarHostState,
                 )
             }
             composable(TopLevelDestination.MY_ITEMS.route) {

@@ -3,6 +3,7 @@ package com.dosely.app.ui
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -24,6 +25,7 @@ import com.dosely.app.domain.DoseAction
 import com.dosely.app.domain.ItemCategory
 import com.dosely.app.domain.ItemForm
 import com.dosely.app.ui.theme.DoselyTheme
+import com.dosely.app.ui.today.DOSE_ACTION_SAVE_ERROR
 import com.dosely.app.ui.today.TodayTags
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -282,5 +284,40 @@ class DoseActionsUiTest {
         assertEquals(DoseCommandResult.UNAVAILABLE, result)
         assertEquals(DoseStatus.TAKEN, reload(d).status)
         assertEquals(ReminderState.CANCELLED, plan(d)!!.state)
+    }
+
+    // ---- A failed action write (DESIGN.md section 6) ----------------------------------------------------------
+
+    private fun exec(sql: String) = databaseRule.db.runInTransaction {
+        databaseRule.db.openHelper.writableDatabase.execSQL(sql)
+    }
+
+    // A real write failure (here a trigger that aborts every dose update, as a full disk would) rolls back: the dose
+    // stays Pending with its reminder plan, and Today shows the brief "not saved" message. Once writes work again the
+    // same tap is recorded.
+    @Test
+    fun aFailedActionWriteShowsABriefMessageAndChangesNothing() {
+        val magnesium = seed("Magnesium", 480)
+        setNow("2026-12-04T09:00")
+        launch()
+        val d = dose(magnesium, "2026-12-04", 480)
+        waitForActions(d.id, DoseAction.TAKEN, DoseAction.SKIP, DoseAction.REMIND_LATER)
+        val planBefore = plan(d)
+        composeRule.onAllNodesWithText(DOSE_ACTION_SAVE_ERROR).assertCountEquals(0)
+
+        exec("CREATE TRIGGER fail_dose_update BEFORE UPDATE ON doses BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END")
+        tap(d.id, DoseAction.TAKEN)
+
+        waitForText(DOSE_ACTION_SAVE_ERROR)
+        assertEquals(DoseStatus.PENDING, reload(d).status)
+        assertEquals(d.responseRevision, reload(d).responseRevision)
+        assertEquals(planBefore, plan(d))
+        waitForStatus(d.id, "Overdue")
+        waitForActions(d.id, DoseAction.TAKEN, DoseAction.SKIP, DoseAction.REMIND_LATER)
+
+        exec("DROP TRIGGER fail_dose_update")
+        tap(d.id, DoseAction.TAKEN)
+        waitForStatus(d.id, "Taken")
+        assertEquals(DoseStatus.TAKEN, reload(d).status)
     }
 }
