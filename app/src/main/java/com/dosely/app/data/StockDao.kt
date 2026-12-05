@@ -26,7 +26,7 @@ interface StockDao {
     @Query("SELECT * FROM stock_alert_events WHERE item_id = :itemId ORDER BY id")
     suspend fun getAlertEvents(itemId: Long): List<StockAlertEventEntity>
 
-    /** Events the step 7 adapter still has to post or mark blocked, oldest first. */
+    /** Events the reminders adapter still has to re-check and post, mark blocked or discard, oldest first. */
     @Query("SELECT * FROM stock_alert_events WHERE state = 'PENDING' ORDER BY id")
     suspend fun getPendingAlertEvents(): List<StockAlertEventEntity>
 }

@@ -34,7 +34,8 @@ data class ReconcileResult(
  * activation cutoff; reuses an existing row in the same item/date/time slot; re-resolves future pending
  * occurrences in the current zone; never deletes or rewrites elapsed or answered rows.
  *
- * Reminder plans (Room side only; the Android adapter of step 7 arms, cancels and expires the platform work):
+ * Reminder plans (Room side; obsolete alarms are recorded as pending platform cancellations and the reminders
+ * package arms and cancels the Android work after commit):
  * while the item has a schedule and dose reminders on, every future pending occurrence without a plan that never had
  * a recorded response gets a SCHEDULED/PENDING plan due at its scheduled instant (revision 1); an undone dose gets
  * no new reminder (DESIGN.md section 6). A re-resolved occurrence moves its pending
@@ -49,6 +50,7 @@ class ScheduleReconciler(
 ) {
     private val itemDao = database.itemDao()
     private val doseDao = database.doseDao()
+    private val cancellations = PlatformCancellations(database)
 
     /** Reconciles every item in one transaction with one captured time and zone. */
     suspend fun reconcileAll(): ReconcileResult = database.withTransaction {
@@ -86,6 +88,8 @@ class ScheduleReconciler(
                     doseDao.updateScheduledAt(dose.id, movedMs)
                     val plan = doseDao.getReminder(dose.id)
                     if (plan != null && plan.kind == ReminderKind.SCHEDULED && plan.state == ReminderState.PENDING) {
+                        // The armed alarm of the old revision becomes obsolete (DESIGN.md section 4.2).
+                        cancellations.alarm(dose.id, plan.planRevision)
                         doseDao.rescheduleReminder(dose.id, movedMs)
                     }
                     current = dose.copy(scheduledAt = movedMs)
@@ -140,18 +144,28 @@ class ScheduleReconciler(
                 }
             }
         } else {
+            cancellations.pendingAlarmsOfItem(itemId)
             cancelled = doseDao.cancelPendingReminders(itemId)
         }
         return ReconcileResult(inserted, relinked, reResolved, created, cancelled)
     }
 
     /**
-     * Schedule edit, removal side: deletes the future pending occurrences of [removedMinutes] (their plans cascade).
-     * Elapsed and answered occurrences stay. Must run inside the save transaction after the elapsed occurrences of
-     * the old schedule were reconciled.
+     * Schedule edit, removal side: deletes the future pending occurrences of [removedMinutes] (their plans cascade)
+     * after recording their Android alarms and notifications as pending platform cancellations. Elapsed and answered
+     * occurrences stay. Must run inside the save transaction after the elapsed occurrences of the old schedule were
+     * reconciled.
      */
-    internal suspend fun removeFutureOccurrences(itemId: Long, removedMinutes: Collection<Int>, now: Instant): Int =
-        if (removedMinutes.isEmpty()) 0 else doseDao.deleteFuturePending(itemId, removedMinutes.toList(), now.toEpochMilli())
+    internal suspend fun removeFutureOccurrences(itemId: Long, removedMinutes: Collection<Int>, now: Instant): Int {
+        if (removedMinutes.isEmpty()) return 0
+        val minutes = removedMinutes.toList()
+        val nowMs = now.toEpochMilli()
+        // Record the Android alarm and notification of each dose before the delete cascades its plan (section 4.2).
+        for (doseId in doseDao.getFuturePendingIds(itemId, minutes, nowMs)) {
+            cancellations.forDosePlan(doseId, includeNotification = true)
+        }
+        return doseDao.deleteFuturePending(itemId, minutes, nowMs)
+    }
 
     /**
      * Dose reminders became effective again (turned on, or a schedule added to an item with the toggle on):

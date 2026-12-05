@@ -1,0 +1,1073 @@
+package com.dosely.app.reminders
+
+import android.content.Context
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.dosely.app.AppContainer
+import com.dosely.app.FakeTimeProvider
+import com.dosely.app.RecordingReminderPlatform
+import com.dosely.app.data.DoseCommandResult
+import com.dosely.app.data.DoseEntity
+import com.dosely.app.data.DoseRepository
+import com.dosely.app.data.DoseStatus
+import com.dosely.app.data.DoselyDatabase
+import com.dosely.app.data.ItemRepository
+import com.dosely.app.data.ItemSaveResult
+import com.dosely.app.data.LowStockPermissionWait
+import com.dosely.app.data.PlatformCancellationKind
+import com.dosely.app.data.PlatformKeys
+import com.dosely.app.data.ReminderKind
+import com.dosely.app.data.ReminderState
+import com.dosely.app.data.ScheduleReconciler
+import com.dosely.app.data.StockAlertState
+import com.dosely.app.data.StockRepository
+import com.dosely.app.data.StockUpdateResult
+import com.dosely.app.domain.DoseAction
+import com.dosely.app.domain.ItemCategory
+import com.dosely.app.domain.ItemForm
+import com.dosely.app.ui.items.ItemFormViewModel
+import com.dosely.app.ui.navigation.FormSection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+/**
+ * Step 7: the Android side of reminders and Low stock wired to the shared commands, on a fresh in-memory Room
+ * database with a fake clock and a recording platform adapter (DESIGN.md sections 4.2, 6, 7, 8 and 10 step 7;
+ * AC 1.4.1, 2.2.1, 2.3.1, 2.3.2, 3.2.1-3.2.6, 4.3.2 and 4.4.1).
+ */
+@RunWith(AndroidJUnit4::class)
+class ReminderCoordinatorTest {
+
+    private val zone: ZoneId = ZoneId.of("Europe/Bratislava")
+    private lateinit var db: DoselyDatabase
+    private lateinit var clock: FakeTimeProvider
+    private lateinit var platform: RecordingReminderPlatform
+    private lateinit var container: AppContainer
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, DoselyDatabase::class.java).build()
+        clock = FakeTimeProvider(local("2026-12-04T05:00"), zone)
+        platform = RecordingReminderPlatform()
+        container = AppContainer(db, clock, platform)
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    // ---- helpers -----------------------------------------------------------------------------------------------
+
+    private fun local(text: String, z: ZoneId = zone): Instant = LocalDateTime.parse(text).atZone(z).toInstant()
+
+    private fun setNow(text: String) {
+        clock.instant = local(text)
+    }
+
+    private fun form(
+        vararg times: Int,
+        name: String = "Vitamin D",
+        reminders: Boolean = true,
+        tracked: Boolean = false,
+        count: Int = 5,
+        threshold: Int = 1,
+    ) = ItemForm(
+        name = name,
+        category = ItemCategory.SUPPLEMENT,
+        dailyTimes = times.toList(),
+        remindersEnabled = reminders,
+        supplyTrackingEnabled = tracked,
+        remainingCount = if (tracked) count.toString() else "",
+        lowStockThreshold = if (tracked) threshold.toString() else "",
+    )
+
+    private fun create(form: ItemForm): Long = runBlocking {
+        (container.itemRepository.createItem(form) as ItemSaveResult.Saved).id
+    }
+
+    private fun update(id: Long, form: ItemForm) = runBlocking {
+        assertTrue(container.itemRepository.updateItem(id, form) is ItemSaveResult.Saved)
+    }
+
+    private fun dose(itemId: Long, date: String, minute: Int): DoseEntity = runBlocking {
+        db.doseDao().getDoses(itemId).single { it.originalDate == date && it.minuteOfDay == minute }
+    }
+
+    private fun reload(d: DoseEntity): DoseEntity? = runBlocking { db.doseDao().getDose(d.id) }
+
+    private fun plan(d: DoseEntity) = runBlocking { db.doseDao().getReminder(d.id) }
+
+    private fun perform(d: DoseEntity, action: DoseAction, planRevision: Long? = null) = runBlocking {
+        container.doseRepository.perform(d.id, action, reload(d)!!.responseRevision, planRevision)
+    }
+
+    /** The plan's alarm fires: Android drops the one-shot alarm and calls the receiver. */
+    private fun deliver(d: DoseEntity) = runBlocking {
+        val revision = plan(d)!!.planRevision
+        platform.fire(d.id, revision)
+        container.reminderCoordinator.deliverReminder(d.id, revision)
+    }
+
+    private fun tap(content: DoseReminderContent, action: DoseAction) = runBlocking {
+        container.notificationActions.handle(content.doseId, action, content.responseRevision, content.planRevision)
+    }
+
+    private fun cancellations() = runBlocking { db.platformDao().getCancellations() }
+
+    private fun count(id: Long) = runBlocking { container.itemRepository.observeItem(id).first()!!.remainingCount }
+
+    private fun events(id: Long) = runBlocking { db.stockDao().getAlertEvents(id) }
+
+    private fun sync() = runBlocking { container.reminderCoordinator.sync() }
+
+    // ---- arming and delivery (AC 2.3.1) --------------------------------------------------------------------------
+
+    @Test
+    fun eachFutureDoseGetsItsOwnAlarmWithItsPlanRevision() {
+        val id = create(form(480, 1200))
+        val morning = dose(id, "2026-12-04", 480)
+        val evening = dose(id, "2026-12-04", 1200)
+        assertEquals(mapOf(1L to local("2026-12-04T08:00")), platform.armedFor(morning.id))
+        assertEquals(mapOf(1L to local("2026-12-04T20:00")), platform.armedFor(evening.id))
+        // Tomorrow's doses are armed as well; later ones follow with the maintenance pass.
+        assertEquals(1, platform.armedFor(dose(id, "2026-12-05", 480).id).size)
+        assertTrue(platform.armedFor(dose(id, "2026-12-09", 480).id).isEmpty())
+        // The maintenance alarm extends the rolling horizon at the next local midnight.
+        assertEquals(local("2026-12-05T00:00"), platform.maintenanceAt)
+
+        setNow("2026-12-04T08:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(morning))
+        setNow("2026-12-04T20:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(evening))
+        // A separate notification per dose, each with its own identity and actions.
+        assertEquals(listOf(morning.id, evening.id), platform.dosePosts.map { it.doseId })
+        assertTrue(platform.shown.containsKey(PlatformKeys.doseNotification(morning.id)))
+        assertTrue(platform.shown.containsKey(PlatformKeys.doseNotification(evening.id)))
+        val content = platform.dosePosts.first()
+        assertEquals("Vitamin D", content.itemName)
+        assertEquals(listOf(DoseAction.TAKEN, DoseAction.SKIP, DoseAction.REMIND_LATER), content.actions)
+        assertEquals(0L, content.responseRevision)
+        assertEquals(1L, content.planRevision)
+        assertEquals(ReminderState.PROCESSED, plan(morning)!!.state)
+    }
+
+    @Test
+    fun alarmCallbacksPostOnceAndStaleOrDeletedOnesExitWithoutAWrite() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+        // Process each plan once.
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(d.id, 1) })
+        // An obsolete revision is stale.
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(d.id, 0) })
+        assertEquals(1, platform.dosePosts.size)
+
+        // A callback for a deleted dose exits without a write or a post.
+        runBlocking { container.itemRepository.deleteItem(id) }
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(d.id, 1) })
+        assertEquals(1, platform.dosePosts.size)
+    }
+
+    @Test
+    fun aCurrentAlarmStaysArmedAndAPassedPlanIsNeverArmedAgain() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        sync()
+        sync()
+        assertEquals(mapOf(1L to local("2026-12-04T08:00")), platform.armedFor(d.id))
+        assertTrue(platform.cancelledAlarms.isEmpty())
+        // The alarm is due but Android has not called back yet: a pass leaves it valid and does not re-arm it late.
+        setNow("2026-12-04T08:00:30")
+        val armsBefore = platform.armHistory.size
+        sync()
+        assertTrue(platform.cancelledAlarms.isEmpty())
+        assertFalse(platform.everArmed(d.id, armsBefore))
+        // A delayed callback for the current plan still posts.
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+    }
+
+    @Test
+    fun blockedNotificationsProcessThePlanWithoutPostingAndAreNotReplayed() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        platform.enabled = false
+        setNow("2026-12-04T08:00")
+        assertEquals(ReminderDelivery.BLOCKED, deliver(d))
+        assertEquals(ReminderState.PROCESSED, plan(d)!!.state)
+        platform.enabled = true
+        sync()
+        assertTrue(platform.dosePosts.isEmpty())
+        // The dose and its in-app actions are unaffected (AC 2.3.3).
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+    }
+
+    // ---- Taken and Skip cancel their own plan (AC 3.2.1, 3.2.6; DESIGN.md section 4.2) ---------------------------
+
+    @Test
+    fun takenAndSkipCancelOnlyTheirOwnAlarmAndNotification() {
+        val id = create(form(360, 1320))
+        val early = dose(id, "2026-12-04", 360)
+        val late = dose(id, "2026-12-04", 1320)
+        setNow("2026-12-04T06:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(early))
+
+        // Skip the 06:00 dose from its notification: its notification is dismissed; 22:00 keeps its alarm.
+        assertEquals(DoseCommandResult.APPLIED, tap(platform.dosePosts.last(), DoseAction.SKIP))
+        assertEquals(DoseStatus.MISSED, reload(early)!!.status)
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(early.id)))
+        assertEquals(mapOf(1L to local("2026-12-04T22:00")), platform.armedFor(late.id))
+        assertEquals(ReminderState.PENDING, plan(late)!!.state)
+
+        // Taken early (before its time) cancels the armed 22:00 alarm.
+        assertEquals(DoseCommandResult.APPLIED, perform(late, DoseAction.TAKEN))
+        assertTrue(platform.armedFor(late.id).isEmpty())
+        assertTrue(platform.cancelledAlarms.contains(late.id to 1L))
+        assertTrue(platform.cancelledNotifications.contains(PlatformKeys.doseNotification(late.id)))
+        assertEquals(ReminderState.CANCELLED, plan(late)!!.state)
+        // Records are cleared after the successful Android cancellation.
+        assertTrue(cancellations().isEmpty())
+        // Tomorrow's doses keep their alarms.
+        assertEquals(1, platform.armedFor(dose(id, "2026-12-05", 360).id).size)
+    }
+
+    @Test
+    fun cancellationsAreRecordedInTheCommandTransactionAndRetriedFromStoredState() {
+        val id = create(form(1200))
+        val d = dose(id, "2026-12-04", 1200)
+        // The process stops between the Room commit and the Android cancellation.
+        platform.failCancellations = true
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+        assertEquals(
+            setOf(
+                PlatformCancellationKind.ALARM to PlatformKeys.alarm(d.id, 1),
+                PlatformCancellationKind.NOTIFICATION to PlatformKeys.doseNotification(d.id),
+            ),
+            cancellations().map { it.kind to it.platformKey }.toSet(),
+        )
+        assertEquals(mapOf(1L to local("2026-12-04T20:00")), platform.armedFor(d.id))
+
+        // The next entry point retries from the stored records.
+        platform.failCancellations = false
+        sync()
+        assertTrue(platform.armedFor(d.id).isEmpty())
+        assertTrue(cancellations().isEmpty())
+    }
+
+    // ---- Remind later and stale notification actions (AC 3.2.2-3.2.4, 4.3.2) ------------------------------------
+
+    @Test
+    fun remindLaterReplacesTheAlarmAndOnlyTheLatestSnoozeIsArmed() {
+        val id = create(form(480, tracked = true, count = 5))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        val notification = platform.dosePosts.last()
+
+        setNow("2026-12-04T08:01")
+        assertEquals(DoseCommandResult.APPLIED, tap(notification, DoseAction.REMIND_LATER))
+        assertEquals(ReminderKind.SNOOZED, plan(d)!!.kind)
+        assertEquals(mapOf(2L to local("2026-12-04T08:16")), platform.armedFor(d.id))
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+        // The same notification action again is stale.
+        assertEquals(DoseCommandResult.STALE, tap(notification, DoseAction.REMIND_LATER))
+
+        // A fresh in-app Remind later replaces the pending snooze: only the replacement alarm stays.
+        setNow("2026-12-04T08:05")
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.REMIND_LATER))
+        assertEquals(mapOf(3L to local("2026-12-04T08:20")), platform.armedFor(d.id))
+        assertTrue(platform.cancelledAlarms.contains(d.id to 2L))
+        assertEquals(DoseStatus.PENDING, reload(d)!!.status)
+        assertEquals(5, count(id))
+
+        setNow("2026-12-04T08:20")
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+        assertEquals(3L, platform.dosePosts.last().planRevision)
+    }
+
+    @Test
+    fun notificationActionsCarryRevisionsAndStaleOnesAreRejected() {
+        val id = create(form(480, tracked = true, count = 5))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        val notification = platform.dosePosts.last()
+
+        assertEquals(DoseCommandResult.APPLIED, tap(notification, DoseAction.TAKEN))
+        assertEquals(DoseStatus.TAKEN, reload(d)!!.status)
+        assertEquals(4, count(id))
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+        // A repeated tap does not deduct again.
+        assertEquals(DoseCommandResult.STALE, tap(notification, DoseAction.TAKEN))
+        assertEquals(4, count(id))
+
+        // After an in-app Undo, the old intent cannot mutate the newly pending dose.
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.UNDO))
+        assertEquals(DoseCommandResult.STALE, tap(notification, DoseAction.SKIP))
+        assertEquals(DoseStatus.PENDING, reload(d)!!.status)
+        assertEquals(5, count(id))
+        // Undo is not a notification action.
+        assertEquals(
+            DoseCommandResult.UNAVAILABLE,
+            runBlocking { container.notificationActions.handle(d.id, DoseAction.UNDO, reload(d)!!.responseRevision, plan(d)!!.planRevision) },
+        )
+    }
+
+    @Test
+    fun remindLaterFromANotificationIsRejectedOnceTheOriginalDateHasPassed() {
+        val id = create(form(1430))
+        val d = dose(id, "2026-12-04", 1430)
+        setNow("2026-12-04T23:50")
+        deliver(d)
+        val beforeMidnight = platform.dosePosts.last()
+        assertTrue(DoseAction.REMIND_LATER in beforeMidnight.actions)
+
+        setNow("2026-12-05T00:01")
+        assertEquals(DoseCommandResult.UNAVAILABLE, tap(beforeMidnight, DoseAction.REMIND_LATER))
+        assertEquals(ReminderState.PROCESSED, plan(d)!!.state)
+        assertEquals(1L, plan(d)!!.planRevision)
+        // The notification is refreshed without the old action.
+        val refreshed = platform.dosePosts.last()
+        assertEquals(listOf(DoseAction.TAKEN, DoseAction.SKIP), refreshed.actions)
+        assertTrue(refreshed.previousDay)
+
+        // Taken still targets the original dose and leaves the new day's dose and alarm alone (AC 3.2.4).
+        val next = dose(id, "2026-12-05", 1430)
+        assertEquals(DoseCommandResult.APPLIED, tap(refreshed, DoseAction.TAKEN))
+        assertEquals(DoseStatus.TAKEN, reload(d)!!.status)
+        assertEquals(DoseStatus.PENDING, reload(next)!!.status)
+        assertEquals(mapOf(1L to local("2026-12-05T23:50")), platform.armedFor(next.id))
+    }
+
+    @Test
+    fun aSnoozedReminderDeliveredAfterMidnightOffersOnlyTakenAndSkip() {
+        val id = create(form(1430))
+        val d = dose(id, "2026-12-04", 1430)
+        setNow("2026-12-04T23:50")
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.REMIND_LATER))
+        assertEquals(mapOf(2L to local("2026-12-05T00:05")), platform.armedFor(d.id))
+
+        setNow("2026-12-05T00:05")
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+        val content = platform.dosePosts.last()
+        assertEquals(d.id, content.doseId)
+        assertEquals(LocalDate.parse("2026-12-04"), content.originalDate)
+        assertEquals(listOf(DoseAction.TAKEN, DoseAction.SKIP), content.actions)
+        assertTrue(content.previousDay)
+    }
+
+    // ---- Undo precedence (DESIGN.md section 6) -------------------------------------------------------------------
+
+    @Test
+    fun noAlarmIsArmedAgainForAnUndoneDoseEvenAfterRemindersOffAndOn() {
+        val id = create(form(480, 1200))
+        val morning = dose(id, "2026-12-04", 480)
+        val evening = dose(id, "2026-12-04", 1200)
+        setNow("2026-12-04T06:00")
+        assertEquals(DoseCommandResult.APPLIED, perform(evening, DoseAction.TAKEN))
+        setNow("2026-12-04T06:05")
+        assertEquals(DoseCommandResult.APPLIED, perform(evening, DoseAction.UNDO))
+        assertEquals(DoseStatus.PENDING, reload(evening)!!.status)
+        val armsAfterUndo = platform.armHistory.size
+        assertTrue(platform.armedFor(evening.id).isEmpty())
+
+        update(id, form(480, 1200, reminders = false))
+        assertTrue(platform.armed.isEmpty())
+        update(id, form(480, 1200, reminders = true))
+        sync()
+
+        assertFalse(platform.everArmed(evening.id, armsAfterUndo))
+        assertTrue(platform.armedFor(evening.id).isEmpty())
+        assertEquals(ReminderState.CANCELLED, plan(evening)!!.state)
+        // A never-answered dose of the same item is armed again.
+        assertEquals(1, platform.armedFor(morning.id).size)
+        // Even at its time, the undone dose gets no reminder.
+        setNow("2026-12-04T20:00")
+        sync()
+        assertTrue(platform.dosePosts.none { it.doseId == evening.id })
+    }
+
+    // ---- Reminders off and schedule edits (AC 2.2.1, 2.2.2, 2.3.2) -------------------------------------------------
+
+    @Test
+    fun turningRemindersOffCancelsOrdinaryAndSnoozedAlarms() {
+        val id = create(form(480, 1200))
+        val morning = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        assertEquals(DoseCommandResult.APPLIED, perform(morning, DoseAction.REMIND_LATER))
+        assertEquals(1, platform.armedFor(morning.id).size)
+
+        update(id, form(480, 1200, reminders = false))
+        assertTrue(platform.armed.isEmpty())
+        assertTrue(platform.cancelledAlarms.contains(morning.id to 2L))
+        assertTrue(cancellations().isEmpty())
+        // The doses stay.
+        assertEquals(DoseStatus.PENDING, reload(morning)!!.status)
+    }
+
+    @Test
+    fun removingATimeRecordsItsAlarmsBeforeTheDeleteAndCancelsThemAfterCommit() {
+        val id = create(form(480, 1200))
+        val evening = dose(id, "2026-12-04", 1200)
+        val eveningTomorrow = dose(id, "2026-12-05", 1200)
+        val morning = dose(id, "2026-12-04", 480)
+
+        // Without the after-commit step the records stay, which shows they were written in the save transaction.
+        val reconciler = ScheduleReconciler(db, clock)
+        val items = ItemRepository(db, clock, reconciler, StockRepository(db, clock))
+        assertTrue(runBlocking { items.updateItem(id, form(480)) } is ItemSaveResult.Saved)
+        assertNull(reload(evening))
+        val keys = cancellations().map { it.platformKey }.toSet()
+        assertTrue(PlatformKeys.alarm(evening.id, 1) in keys)
+        assertTrue(PlatformKeys.alarm(eveningTomorrow.id, 1) in keys)
+
+        sync()
+        assertTrue(platform.armedFor(evening.id).isEmpty())
+        assertTrue(platform.armedFor(eveningTomorrow.id).isEmpty())
+        assertEquals(1, platform.armedFor(morning.id).size)
+        assertTrue(cancellations().isEmpty())
+
+        // Removing the last time cancels every pending plan (AC 2.2.2).
+        update(id, form())
+        assertTrue(platform.armed.isEmpty())
+    }
+
+    // ---- Deletion (AC 1.4.1) -------------------------------------------------------------------------------------
+
+    @Test
+    fun deletingAnItemCancelsAllItsAlarmsAndNotifications() {
+        val id = create(form(480, 1200, tracked = true, count = 5, threshold = 3))
+        val other = create(form(480, name = "Iron"))
+        val otherDose = dose(other, "2026-12-04", 480)
+        val morning = dose(id, "2026-12-04", 480)
+        val evening = dose(id, "2026-12-04", 1200)
+        setNow("2026-12-04T08:00")
+        deliver(morning)
+        assertEquals(StockUpdateResult.SAVED, runBlocking { container.stockRepository.updateRemainingCount(id, 2) })
+        val stockEvent = events(id).single()
+        assertEquals(StockAlertState.POSTED, stockEvent.state)
+        assertTrue(platform.shown.containsKey(PlatformKeys.stockNotification(stockEvent.id)))
+
+        // Delete without the after-commit step: the records exist after the cascade removed the rows.
+        val items = ItemRepository(db, clock, ScheduleReconciler(db, clock), StockRepository(db, clock))
+        assertTrue(runBlocking { items.deleteItem(id) })
+        assertNull(reload(morning))
+        val keys = cancellations().map { it.platformKey }.toSet()
+        assertTrue(PlatformKeys.alarm(evening.id, 1) in keys)
+        assertTrue(PlatformKeys.doseNotification(morning.id) in keys)
+        assertTrue(PlatformKeys.stockNotification(stockEvent.id) in keys)
+
+        sync()
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(morning.id)))
+        assertFalse(platform.shown.containsKey(PlatformKeys.stockNotification(stockEvent.id)))
+        assertTrue(cancellations().isEmpty())
+        // Only the other item's reminders stay armed.
+        val otherDoseIds = runBlocking { db.doseDao().getDoses(other) }.map { it.id }.toSet()
+        assertTrue(platform.armed.isNotEmpty())
+        assertTrue(platform.armed.keys.all { (doseId, _) -> doseId in otherDoseIds })
+        assertEquals(1, platform.armedFor(otherDose.id).size)
+        // A stale alarm for the deleted dose exits without posting.
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(evening.id, 1) })
+    }
+
+    @Test
+    fun deletingThroughTheAppCancelsEverythingAfterCommit() {
+        val id = create(form(480, 1200))
+        val morning = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(morning)
+        assertTrue(runBlocking { container.itemRepository.deleteItem(id) })
+        assertTrue(platform.armed.isEmpty())
+        assertTrue(platform.shown.isEmpty())
+        assertTrue(cancellations().isEmpty())
+    }
+
+    // ---- Low stock (DESIGN.md section 7, AC 4.4.1) ---------------------------------------------------------------
+
+    @Test
+    fun lowStockIsPostedWithRemindersOffAndABlockedEventIsNeverReplayed() {
+        val id = create(form(480, reminders = false, tracked = true, count = 5, threshold = 3))
+        assertEquals(StockUpdateResult.SAVED, runBlocking { container.stockRepository.updateRemainingCount(id, 3) })
+        assertEquals(1, platform.stockPosts.size)
+        assertEquals(id, platform.stockPosts.single().itemId)
+        assertEquals(3, platform.stockPosts.single().remainingCount)
+        assertEquals(StockAlertState.POSTED, events(id).single().state)
+        // Moving within Low stock does not alert again (AC 4.4.3).
+        runBlocking { container.stockRepository.updateRemainingCount(id, 0) }
+        assertEquals(1, platform.stockPosts.size)
+
+        val blocked = create(form(480, name = "Iron", reminders = false, tracked = true, count = 5, threshold = 3))
+        platform.enabled = false
+        runBlocking { container.stockRepository.updateRemainingCount(blocked, 2) }
+        assertEquals(StockAlertState.BLOCKED, events(blocked).single().state)
+        platform.enabled = true
+        sync()
+        assertEquals(1, platform.stockPosts.size)
+    }
+
+    @Test
+    fun aPendingLowStockEventIsRecheckedBeforePosting() {
+        // Commands without the after-commit step leave the events pending, as an interrupted dispatch would.
+        val doses = DoseRepository(db, clock, StockRepository(db, clock))
+        val id = create(form(480, reminders = false, tracked = true, count = 4, threshold = 3))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+
+        // 4 -> Taken -> 3 -> Undo -> 4: the event no longer qualifies and is discarded without a notification.
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.TAKEN, 0) })
+        assertEquals(3, count(id))
+        assertEquals(StockAlertState.PENDING, events(id).single().state)
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.UNDO, 1) })
+        assertEquals(4, count(id))
+        sync()
+        assertTrue(platform.stockPosts.isEmpty())
+        assertTrue(events(id).isEmpty())
+
+        // A new drop to 3 posts exactly one notification.
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.TAKEN, 2) })
+        assertEquals(3, count(id))
+        sync()
+        sync()
+        assertEquals(1, platform.stockPosts.size)
+        assertEquals(StockAlertState.POSTED, events(id).single().state)
+    }
+
+    @Test
+    fun aSupersededPendingLowStockEventIsDiscardedSoOnlyOneIsPosted() {
+        val doses = DoseRepository(db, clock, StockRepository(db, clock))
+        val id = create(form(480, reminders = false, tracked = true, count = 4, threshold = 3))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        // Taken -> Undo -> Taken before any dispatch: two pending events, one Low stock interval now.
+        runBlocking {
+            doses.perform(d.id, DoseAction.TAKEN, 0)
+            doses.perform(d.id, DoseAction.UNDO, 1)
+            doses.perform(d.id, DoseAction.TAKEN, 2)
+        }
+        // Undo already discarded the first event when the item left Low stock; only the current interval's remains.
+        assertEquals(1, events(id).size)
+        sync()
+        assertEquals(1, platform.stockPosts.size)
+        assertEquals(listOf(StockAlertState.POSTED), events(id).map { it.state })
+    }
+
+    // ---- Withdrawing a Low stock notification when Undo ends Low stock (DESIGN.md section 7, step 7) -------------
+
+    @Test
+    fun undoBeforePostingDiscardsThePendingLowStockEventAndTheNextDropPostsExactlyOne() {
+        // The Taken commits without dispatch, as when the process stops right after commit.
+        val doses = DoseRepository(db, clock, StockRepository(db, clock))
+        val id = create(form(480, reminders = false, tracked = true, count = 4, threshold = 3))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.TAKEN, 0) })
+        assertEquals(StockAlertState.PENDING, events(id).single().state)
+
+        // Undo back to 4 discards the pending event in its own transaction; nothing was shown, so nothing to cancel.
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.UNDO, 1) })
+        assertEquals(4, count(id))
+        assertTrue(events(id).isEmpty())
+        assertTrue(cancellations().isEmpty())
+        sync()
+        assertTrue(platform.stockPosts.isEmpty())
+
+        // The next drop to 3, through the app, posts exactly one notification right after commit.
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+        assertEquals(3, count(id))
+        sync()
+        assertEquals(1, platform.stockPosts.size)
+        assertEquals(1, platform.shown.keys.count { it.startsWith("stock:") })
+        assertEquals(StockAlertState.POSTED, events(id).single().state)
+    }
+
+    @Test
+    fun undoAfterPostingRemovesTheShownLowStockNotificationAndTheNextDropPostsExactlyOne() {
+        val id = create(form(480, reminders = false, tracked = true, count = 4, threshold = 3))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+
+        // 4 -> Taken -> 3 posts one notification right after commit.
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+        val first = events(id).single()
+        assertEquals(StockAlertState.POSTED, first.state)
+        assertEquals(1, platform.stockPosts.size)
+        assertTrue(platform.shown.containsKey(PlatformKeys.stockNotification(first.id)))
+
+        // Undo back to 4 records the cancellation in its transaction (seen here without the after-commit step) ...
+        val doses = DoseRepository(db, clock, StockRepository(db, clock))
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.UNDO, 1) })
+        assertEquals(4, count(id))
+        assertEquals(
+            listOf(PlatformCancellationKind.NOTIFICATION to PlatformKeys.stockNotification(first.id)),
+            cancellations().map { it.kind to it.platformKey },
+        )
+        // ... and the next pass removes the shown notification.
+        sync()
+        assertFalse(platform.shown.containsKey(PlatformKeys.stockNotification(first.id)))
+        assertTrue(platform.cancelledNotifications.contains(PlatformKeys.stockNotification(first.id)))
+        assertTrue(cancellations().isEmpty())
+
+        // The next drop to 3 posts exactly one new notification.
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+        assertEquals(2, platform.stockPosts.size)
+        val second = events(id).single { it.id != first.id }
+        assertEquals(StockAlertState.POSTED, second.state)
+        assertEquals(listOf(PlatformKeys.stockNotification(second.id)), platform.shown.keys.filter { it.startsWith("stock:") })
+        sync()
+        assertEquals(2, platform.stockPosts.size)
+    }
+
+    @Test
+    fun undoInTheAppWithdrawsThePostedLowStockNotificationAfterCommit() {
+        val id = create(form(480, reminders = false, tracked = true, count = 4, threshold = 3))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        perform(d, DoseAction.TAKEN)
+        assertEquals(1, platform.shown.keys.count { it.startsWith("stock:") })
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.UNDO))
+        assertTrue(platform.shown.keys.none { it.startsWith("stock:") })
+        assertTrue(cancellations().isEmpty())
+    }
+
+    @Test
+    fun aPendingEventIsRecheckedBeforePostingEvenWhenTheItemChangedOutsideACommand() {
+        val doses = DoseRepository(db, clock, StockRepository(db, clock))
+        val id = create(form(480, reminders = false, tracked = true, count = 4, threshold = 3))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        runBlocking { doses.perform(d.id, DoseAction.TAKEN, 0) }
+        assertEquals(StockAlertState.PENDING, events(id).single().state)
+        // The stored item no longer qualifies; no command evaluated the change, so only the re-check can catch it.
+        db.runInTransaction { db.openHelper.writableDatabase.execSQL("UPDATE items SET remaining_count = 9 WHERE id = $id") }
+        sync()
+        assertTrue(platform.stockPosts.isEmpty())
+        assertTrue(events(id).isEmpty())
+    }
+
+    // ---- Dosely's own permission request: a wait tied to the save's own event (DESIGN.md section 7 exception) ----
+
+    private val gate get() = container.reminderCoordinator
+
+    /** A save that is followed by the permission request: opens the wait and passes it to the repository. */
+    private fun createAskingPermission(form: ItemForm): Pair<Long, LowStockPermissionWait> {
+        val wait = gate.openWait()
+        val id = runBlocking { (container.itemRepository.createItem(form, permissionWait = wait) as ItemSaveResult.Saved).id }
+        return id to wait
+    }
+
+    private fun itemIdNamed(name: String): Long = db.runInTransaction<Long> {
+        db.query("SELECT id FROM items WHERE name = ?", arrayOf(name)).use { it.moveToFirst(); it.getLong(0) }
+    }
+
+    private fun lowItem(name: String) = form(480, name = name, reminders = false, tracked = true, count = 2, threshold = 3)
+
+    private fun awaitState(id: Long, state: StockAlertState) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (events(id).singleOrNull()?.state != state) {
+            check(System.currentTimeMillis() < deadline) { "event of item $id is ${events(id)}, expected $state" }
+            Thread.sleep(20)
+        }
+    }
+
+    @Test
+    fun theEventOfTheSaveThatAsksPostsExactlyOneWhenGranted() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val (id, wait) = createAskingPermission(lowItem("Zinc"))
+        // The save's own after-commit pass leaves its event waiting instead of blocking it.
+        assertEquals(StockAlertState.PENDING, events(id).single().state)
+        gate.handOff(wait)
+        sync()
+        assertEquals(StockAlertState.PENDING, events(id).single().state)
+        assertTrue(platform.stockPosts.isEmpty())
+
+        platform.enabled = true
+        platform.requestNeeded = false
+        runBlocking { gate.requestAnswered(true) }
+        assertEquals(1, platform.stockPosts.size)
+        assertEquals(StockAlertState.POSTED, events(id).single().state)
+        sync()
+        assertEquals(1, platform.stockPosts.size)
+    }
+
+    @Test
+    fun anOpenRequestNeverHoldsBackAnUnrelatedEvent() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val (asking, wait) = createAskingPermission(lowItem("Zinc"))
+        gate.handOff(wait)
+        // Another command creates an event while the request is open: the normal rule blocks it at once.
+        val other = create(lowItem("Iron"))
+        assertEquals(StockAlertState.BLOCKED, events(other).single().state)
+        assertEquals(StockAlertState.PENDING, events(asking).single().state)
+
+        platform.enabled = true
+        runBlocking { gate.requestAnswered(true) }
+        assertEquals(listOf(asking), platform.stockPosts.map { it.itemId })
+        assertEquals(StockAlertState.BLOCKED, events(other).single().state)
+    }
+
+    @Test
+    fun aDeniedRequestBlocksItsEventEvenAfterALaterGrantInSettings() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val (id, wait) = createAskingPermission(lowItem("Zinc"))
+        gate.handOff(wait)
+        runBlocking { gate.requestAnswered(false) }
+        assertEquals(StockAlertState.BLOCKED, events(id).single().state)
+
+        // Allowing notifications later in Settings does not replay it.
+        platform.enabled = true
+        platform.requestNeeded = false
+        runBlocking { gate.requestAnswered(true) }
+        sync()
+        assertTrue(platform.stockPosts.isEmpty())
+    }
+
+    @Test
+    fun onGrantAWaitingEventIsRecheckedAndDiscardedWhenTheItemNoLongerQualifies() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val (id, wait) = createAskingPermission(lowItem("Zinc"))
+        gate.handOff(wait)
+        // The stored item stops qualifying without a command evaluating it; only the re-check on grant can tell.
+        db.runInTransaction { db.openHelper.writableDatabase.execSQL("UPDATE items SET remaining_count = 9 WHERE id = $id") }
+
+        platform.enabled = true
+        runBlocking { gate.requestAnswered(true) }
+        assertTrue(platform.stockPosts.isEmpty())
+        assertTrue(events(id).isEmpty())
+    }
+
+    @Test
+    fun aWaitAbandonedBeforeTheRequestIsLaunchedBlocksItsEventForGood() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val (id, wait) = createAskingPermission(lowItem("Zinc"))
+        // The screen was left before the request was launched.
+        gate.abandonWait(wait)
+        awaitState(id, StockAlertState.BLOCKED)
+
+        platform.enabled = true
+        platform.requestNeeded = false
+        runBlocking { gate.requestAnswered(true) }
+        sync()
+        assertTrue(platform.stockPosts.isEmpty())
+    }
+
+    @Test
+    fun withoutAnOpenRequestABlockedEventIsStillNeverReplayed() {
+        platform.enabled = false
+        val id = create(lowItem("Zinc"))
+        assertEquals(StockAlertState.BLOCKED, events(id).single().state)
+        platform.enabled = true
+        runBlocking { gate.requestAnswered(true) }
+        assertTrue(platform.stockPosts.isEmpty())
+    }
+
+    private fun formViewModel(store: ViewModelStore, repository: ItemRepository = container.itemRepository): ItemFormViewModel {
+        val factory = viewModelFactory { initializer { ItemFormViewModel(null, FormSection.BASIC, repository, gate) } }
+        return ViewModelProvider.create(store, factory)[ItemFormViewModel::class.java]
+    }
+
+    private fun ItemFormViewModel.fillLowItem(name: String) {
+        onNameChange(name)
+        onCategorySelect(ItemCategory.SUPPLEMENT)
+        onAddTime(480)
+        onRemindersChange(false)
+        onTrackingChange(true)
+        onRemainingCountChange("2")
+        onThresholdChange("3")
+    }
+
+    @Test
+    fun theFormHandsItsWaitToTheRequestAndTheAnswerEndsIt() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val store = ViewModelStore()
+        try {
+            val viewModel = formViewModel(store)
+            viewModel.fillLowItem("Zinc")
+            viewModel.onSave()
+            val saved = runBlocking { withTimeoutOrNull(5_000) { viewModel.uiState.first { it.savedItemId != null } } }
+                ?: error("not saved: ${viewModel.uiState.value}")
+            assertTrue(saved.requestNotificationPermission)
+            val id = saved.savedItemId!!
+            assertEquals(StockAlertState.PENDING, events(id).single().state)
+            // The screen launches the request and navigates away; clearing the form no longer ends the wait.
+            assertTrue(viewModel.onPermissionRequestLaunching())
+            assertFalse(viewModel.onPermissionRequestLaunching())
+            store.clear()
+            sync()
+            assertEquals(StockAlertState.PENDING, events(id).single().state)
+
+            platform.enabled = true
+            runBlocking { gate.requestAnswered(true) }
+            assertEquals(1, platform.stockPosts.size)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun anInvalidSaveOrBackAfterSavingEndsTheWaitAndBlocksTheEvent() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        val store = ViewModelStore()
+        try {
+            val viewModel = formViewModel(store)
+            viewModel.fillLowItem("")
+            // An invalid save opens and ends a wait; an unrelated event afterwards is blocked by the normal rule.
+            viewModel.onSave()
+            runBlocking { withTimeoutOrNull(5_000) { viewModel.uiState.first { !it.saving } } } ?: error("still saving")
+            assertTrue(viewModel.uiState.value.errors.name != null)
+            val other = create(lowItem("Iron"))
+            assertEquals(StockAlertState.BLOCKED, events(other).single().state)
+
+            viewModel.onNameChange("Zinc")
+            viewModel.onSave()
+            val saved = runBlocking { withTimeoutOrNull(5_000) { viewModel.uiState.first { it.savedItemId != null } } }
+                ?: error("not saved: ${viewModel.uiState.value}")
+            val id = saved.savedItemId!!
+            assertEquals(StockAlertState.PENDING, events(id).single().state)
+            // Back before the request was launched: the form is cleared and its wait ends.
+            store.clear()
+            awaitState(id, StockAlertState.BLOCKED)
+
+            platform.enabled = true
+            platform.requestNeeded = false
+            runBlocking { gate.requestAnswered(true) }
+            sync()
+            assertTrue(platform.stockPosts.isEmpty())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun aSaveCancelledAfterItsCommitEndsTheWaitAndBlocksTheEvent() {
+        platform.enabled = false
+        platform.requestNeeded = true
+        // The after-commit pass of this repository never returns, so Back cancels the save after its commit.
+        val committed = CompletableDeferred<Unit>()
+        val repository = ItemRepository(
+            db,
+            clock,
+            platformSync = {
+                committed.complete(Unit)
+                awaitCancellation()
+            },
+        )
+        val store = ViewModelStore()
+        try {
+            val viewModel = formViewModel(store, repository)
+            viewModel.fillLowItem("Zinc")
+            viewModel.onSave()
+            runBlocking { withTimeout(5_000) { committed.await() } }
+            val id = itemIdNamed("Zinc")
+            assertEquals(StockAlertState.PENDING, events(id).single().state)
+            store.clear()
+            awaitState(id, StockAlertState.BLOCKED)
+
+            platform.enabled = true
+            platform.requestNeeded = false
+            runBlocking { gate.requestAnswered(true) }
+            sync()
+            assertTrue(platform.stockPosts.isEmpty())
+        } finally {
+            store.clear()
+        }
+    }
+
+    // ---- Round 3: delivery versus Taken during the cancellation pass (DESIGN.md sections 4.2 and 8) -------------
+
+    @Test
+    fun aTakenRecordedWhileTheCancellationPassRunsStillRemovesTheNotificationForGood() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        // Remind later commits without its after-commit pass, so the dismissal of the 08:00 notification is pending.
+        val doses = DoseRepository(db, clock, StockRepository(db, clock))
+        setNow("2026-12-04T08:01")
+        assertEquals(DoseCommandResult.APPLIED, runBlocking { doses.perform(d.id, DoseAction.REMIND_LATER, 0) })
+        assertTrue(cancellations().any { it.platformKey == PlatformKeys.doseNotification(d.id) })
+
+        // While the pass cancels that record, the snooze fires and the user taps Taken on the new notification.
+        setNow("2026-12-04T08:16")
+        val scope = CoroutineScope(Dispatchers.IO)
+        var concurrent: Deferred<DoseCommandResult>? = null
+        platform.onCancelNotification = { key ->
+            if (concurrent == null && key == PlatformKeys.doseNotification(d.id)) {
+                concurrent = scope.async {
+                    platform.fire(d.id, 2)
+                    container.reminderCoordinator.deliverReminder(d.id, 2)
+                    container.notificationActions.handle(d.id, DoseAction.TAKEN, 0, 2)
+                }
+                // Give the concurrent work every chance to run between the pass's Android call and its delete.
+                Thread.sleep(500)
+            }
+        }
+        sync()
+        val result = runBlocking { concurrent!!.await() }
+        platform.onCancelNotification = null
+
+        assertEquals(DoseCommandResult.APPLIED, result)
+        assertEquals(DoseStatus.TAKEN, reload(d)!!.status)
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+        assertTrue(cancellations().isEmpty())
+        // Nothing for the dose appears later.
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(d.id, 2) })
+        sync()
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+    }
+
+    @Test
+    fun aLateCancellationRetryDoesNotRemoveANewerNotificationOfTheSameDose() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        // Dismissing the 08:00 notification after Remind later fails and is kept for retry.
+        platform.failCancellations = true
+        setNow("2026-12-04T08:01")
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.REMIND_LATER))
+        assertTrue(cancellations().any { it.platformKey == PlatformKeys.doseNotification(d.id) })
+
+        // The snooze is delivered before the retry: its post makes the old record obsolete.
+        setNow("2026-12-04T08:16")
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+        platform.failCancellations = false
+        sync()
+        assertTrue(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+        assertEquals(2L, (platform.shown[PlatformKeys.doseNotification(d.id)] as DoseReminderContent).planRevision)
+        assertTrue(cancellations().isEmpty())
+    }
+
+    // ---- Round 3: a rejected Remind later keeps Taken and Skip (DESIGN.md sections 6 and 8) ---------------------
+
+    @Test
+    fun aStaleRemindLaterAfterRemindersAreTurnedOffArmsNothingAndKeepsTakenAndSkip() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        val shown = platform.dosePosts.last()
+        assertTrue(DoseAction.REMIND_LATER in shown.actions)
+
+        update(id, form(480, reminders = false))
+        setNow("2026-12-04T08:05")
+        val armsBefore = platform.armHistory.size
+        assertEquals(DoseCommandResult.UNAVAILABLE, tap(shown, DoseAction.REMIND_LATER))
+        assertFalse(platform.everArmed(d.id, armsBefore))
+        assertTrue(platform.armed.isEmpty())
+        assertEquals(ReminderKind.SCHEDULED, plan(d)!!.kind)
+
+        // The shown notification stays, with only the actions that are still valid.
+        val refreshed = platform.shown[PlatformKeys.doseNotification(d.id)] as DoseReminderContent
+        assertEquals(listOf(DoseAction.TAKEN, DoseAction.SKIP), refreshed.actions)
+        assertEquals(DoseCommandResult.APPLIED, tap(refreshed, DoseAction.TAKEN))
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+    }
+
+    @Test
+    fun aStaleRemindLaterAfterTheScheduleIsRemovedKeepsTakenAndSkip() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        val shown = platform.dosePosts.last()
+        setNow("2026-12-04T08:05")
+        update(id, form())
+        assertEquals(DoseStatus.PENDING, reload(d)!!.status)
+
+        val armsBefore = platform.armHistory.size
+        assertEquals(DoseCommandResult.UNAVAILABLE, tap(shown, DoseAction.REMIND_LATER))
+        assertFalse(platform.everArmed(d.id, armsBefore))
+        val refreshed = platform.shown[PlatformKeys.doseNotification(d.id)] as DoseReminderContent
+        assertEquals(listOf(DoseAction.TAKEN, DoseAction.SKIP), refreshed.actions)
+        assertEquals(DoseCommandResult.APPLIED, tap(refreshed, DoseAction.SKIP))
+        assertEquals(DoseStatus.MISSED, reload(d)!!.status)
+    }
+
+    @Test
+    fun aRejectedActionRemovesTheNotificationOnlyWhenNoActionIsValidAnyMore() {
+        val id = create(form(480))
+        val d = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(d)
+        val shown = platform.dosePosts.last()
+        // Two days later the dose can no longer be answered.
+        setNow("2026-12-06T08:30")
+        assertEquals(DoseCommandResult.UNAVAILABLE, tap(shown, DoseAction.TAKEN))
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(d.id)))
+        assertEquals(DoseStatus.PENDING, reload(d)!!.status)
+    }
+
+    // ---- Horizon maintenance (DESIGN.md section 4.4) -------------------------------------------------------------
+
+    @Test
+    fun theMaintenancePassExtendsTheHorizonAndArmsTheNextOne() {
+        val id = create(form(480))
+        assertEquals(local("2026-12-05T00:00"), platform.maintenanceAt)
+        assertTrue(runBlocking { db.doseDao().getDoses(id) }.none { it.originalDate == "2026-12-10" })
+
+        // The maintenance alarm fires after midnight with no visible activity: the receiver runs the sync pass.
+        setNow("2026-12-05T00:01")
+        assertTrue(runBlocking { container.scheduleSync.run() })
+        assertTrue(runBlocking { db.doseDao().getDoses(id) }.any { it.originalDate == "2026-12-10" })
+        assertEquals(local("2026-12-06T00:00"), platform.maintenanceAt)
+        // The plans that came into the arming window are armed.
+        assertEquals(1, platform.armedFor(dose(id, "2026-12-06", 480).id).size)
+    }
+
+    // ---- Zone change (DESIGN.md section 4.4, verified with step 8) -----------------------------------------------
+
+    @Test
+    fun aZoneChangeMovesScheduledAlarmsDoesNotArmPassedOnesAndKeepsTheSnoozeInstant() {
+        val id = create(form(480, 600))
+        val eight = dose(id, "2026-12-04", 480)
+        val ten = dose(id, "2026-12-04", 600)
+        setNow("2026-12-04T08:00")
+        assertEquals(DoseCommandResult.APPLIED, perform(eight, DoseAction.REMIND_LATER))
+        val snoozeDue = local("2026-12-04T08:15")
+        setNow("2026-12-04T08:05")
+
+        // Eastward to Moscow (+2 h): 10:00 local becomes 08:00 Bratislava time, which has already passed.
+        clock.zoneId = ZoneId.of("Europe/Moscow")
+        assertTrue(runBlocking { container.scheduleSync.run() })
+        assertEquals(mapOf(2L to snoozeDue), platform.armedFor(eight.id))
+        assertTrue(platform.cancelledAlarms.contains(ten.id to 1L))
+        assertTrue(platform.armedFor(ten.id).isEmpty())
+        // Tomorrow's 08:00 follows the new zone.
+        assertEquals(
+            setOf(LocalDateTime.parse("2026-12-05T08:00").atZone(ZoneId.of("Europe/Moscow")).toInstant()),
+            platform.armedFor(dose(id, "2026-12-05", 480).id).values.toSet(),
+        )
+    }
+}

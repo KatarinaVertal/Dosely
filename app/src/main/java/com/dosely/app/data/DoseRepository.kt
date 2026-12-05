@@ -26,13 +26,14 @@ enum class DoseCommandResult {
 }
 
 /**
- * Application-scoped dose queries and the shared dose commands (DESIGN.md sections 5 and 6). Today and, from step 7,
- * the notification receivers call the same [perform] command.
+ * Application-scoped dose queries and the shared dose commands (DESIGN.md sections 5 and 6). Today and the
+ * notification action receiver call the same [perform] command.
  *
  * Each command runs in one Room transaction that re-reads the dose, its reminder plan and its item, reads the clock
  * and zone again at execution, compares the caller's expected revisions, validates eligibility with [DoseRules] and
- * then writes the dose, its plan and the item's count together. Reminder-plan changes are persisted in Room only;
- * the Android alarm and notification effects of those plans are reconciled by the step 7 adapter.
+ * then writes the dose, its plan and the item's count together. When Taken, Skip or Remind later replaces or cancels
+ * a plan, the obsolete Android alarm and the dose's notification are recorded as pending platform cancellations in
+ * the same transaction (DESIGN.md section 4.2); after commit [platformSync] performs them and arms the current plan.
  *
  * Low stock is evaluated before and after each applied command; a new qualification caused by a Taken deduction (or
  * any other change in the same transaction) persists one durable alert event with the response (DESIGN.md section 7).
@@ -41,10 +42,12 @@ class DoseRepository(
     private val database: DoselyDatabase,
     private val timeProvider: TimeProvider,
     private val stock: StockRepository = StockRepository(database, timeProvider),
+    private val platformSync: PlatformSyncHook? = null,
 ) {
 
     private val doseDao = database.doseDao()
     private val itemDao = database.itemDao()
+    private val cancellations = PlatformCancellations(database)
 
     /** Saved occurrences inside [window], re-emitted after every change to doses, items or daily times. */
     fun observeTodayOccurrences(window: TodayQueryWindow): Flow<List<SavedOccurrence>> =
@@ -56,14 +59,27 @@ class DoseRepository(
      *
      * @param expectedResponseRevision the dose's response revision the caller saw (TodayRow.responseRevision). Any
      *   response or Undo in between advanced it, so the request is [DoseCommandResult.STALE].
-     * @param expectedPlanRevision for actions coming from a notification (step 7): the plan revision the notification
-     *   carries. Null for in-app requests, so a fresh in-app Remind later can replace a pending snooze.
+     * @param expectedPlanRevision for actions coming from a notification: the plan revision the notification carries.
+     *   A replaced or cancelled plan advanced it, so the action is [DoseCommandResult.STALE]. Null for in-app requests,
+     *   so a fresh in-app Remind later can replace a pending snooze.
      */
     suspend fun perform(
         doseId: Long,
         action: DoseAction,
         expectedResponseRevision: Long,
         expectedPlanRevision: Long? = null,
+    ): DoseCommandResult {
+        val result = performInTransaction(doseId, action, expectedResponseRevision, expectedPlanRevision)
+        // Android operations run after commit, from stored state (DESIGN.md section 7).
+        platformSync?.afterCommit()
+        return result
+    }
+
+    private suspend fun performInTransaction(
+        doseId: Long,
+        action: DoseAction,
+        expectedResponseRevision: Long,
+        expectedPlanRevision: Long?,
     ): DoseCommandResult = database.withTransaction {
         val now = timeProvider.now()
         val today = DosePlanner.today(now, timeProvider.zone())
@@ -112,6 +128,8 @@ class DoseRepository(
                 manualCountRevisionAtResponse = if (deduct) item.manualCountRevision else null,
             ),
         )
+        // Cancel the armed alarm and dismiss the posted notification of this dose only (DESIGN.md sections 6 and 8).
+        cancellations.forDosePlan(dose.id, includeNotification = true)
         doseDao.cancelReminder(dose.id)
         return true
     }
@@ -129,6 +147,8 @@ class DoseRepository(
         )
         if (!eligible) return false
         val dueAt = DoseRules.snoozeDueAt(now).toEpochMilli()
+        // Replace the previous plan's alarm and dismiss any notification for the occurrence (DESIGN.md section 6).
+        cancellations.forDosePlan(dose.id, includeNotification = true)
         if (doseDao.snoozeReminder(dose.id, dueAt) == 0) {
             doseDao.insertReminder(
                 DoseReminderEntity(

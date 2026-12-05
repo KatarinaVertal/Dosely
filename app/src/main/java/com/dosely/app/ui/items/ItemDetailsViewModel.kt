@@ -9,9 +9,12 @@ import com.dosely.app.AppContainer
 import com.dosely.app.data.ItemRepository
 import com.dosely.app.data.StockRepository
 import com.dosely.app.domain.Item
+import com.dosely.app.reminders.ReminderPlatform
 import com.dosely.app.ui.components.CountEditorController
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -27,7 +30,17 @@ class ItemDetailsViewModel(
     private val itemId: Long,
     private val repository: ItemRepository,
     stock: StockRepository,
+    private val platform: ReminderPlatform,
 ) : ViewModel() {
+
+    private val _notificationsEnabled = MutableStateFlow(platform.notificationsEnabled())
+
+    /** Whether Android allows Dosely's notifications; re-read on every resume, e.g. on return from settings. */
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
+    fun refreshNotificationAccess() {
+        _notificationsEnabled.value = platform.notificationsEnabled()
+    }
 
     val uiState: StateFlow<ItemDetailsUiState> = repository.observeItem(itemId)
         .map { item -> if (item == null) ItemDetailsUiState.Missing else ItemDetailsUiState.Loaded(item) }
@@ -51,7 +64,7 @@ class ItemDetailsViewModel(
 
     companion object {
         fun factory(container: AppContainer, itemId: Long): ViewModelProvider.Factory = viewModelFactory {
-            initializer { ItemDetailsViewModel(itemId, container.itemRepository, container.stockRepository) }
+            initializer { ItemDetailsViewModel(itemId, container.itemRepository, container.stockRepository, container.reminderPlatform) }
         }
     }
 }

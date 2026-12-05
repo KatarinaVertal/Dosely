@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Dose reminders and Low stock notifications (Android 13+ runtime permission, DESIGN.md section 8). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Exact reminder alarms when the user allows them; otherwise inexact best-effort alarms are used. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
     <!-- Local data stays on the device: no cloud backup or device-to-device transfer (DESIGN.md section 8). -->
     <application
         android:name=".DoselyApplication"
@@ -22,6 +27,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Reminder and maintenance alarms; reached only through the app's own explicit PendingIntents. -->
+        <receiver
+            android:name=".reminders.ReminderAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Taken, Skip and Remind later from dose notifications. -->
+        <receiver
+            android:name=".reminders.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- Exact alarm access granted: re-arm current reminders. -->
+        <receiver
+            android:name=".reminders.ExactAlarmPermissionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

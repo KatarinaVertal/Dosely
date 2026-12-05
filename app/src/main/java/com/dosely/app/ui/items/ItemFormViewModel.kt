@@ -8,11 +8,14 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.dosely.app.AppContainer
 import com.dosely.app.data.ItemRepository
 import com.dosely.app.data.ItemSaveResult
+import com.dosely.app.data.LowStockPermissionWait
 import com.dosely.app.domain.Item
 import com.dosely.app.domain.ItemCategory
 import com.dosely.app.domain.ItemForm
 import com.dosely.app.domain.ItemFormErrors
+import com.dosely.app.reminders.NotificationPermissionGate
 import com.dosely.app.ui.navigation.FormSection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +39,8 @@ data class ItemFormUiState(
     val missing: Boolean = false,
     /** Add mode: the trimmed name that matches an existing item; the confirmation dialog is shown while set. */
     val duplicateNamePrompt: String? = null,
+    /** The save succeeded and the Android notification permission should now be requested (DESIGN.md section 8). */
+    val requestNotificationPermission: Boolean = false,
 ) {
     val isEdit: Boolean get() = itemId != null
 }
@@ -48,6 +53,7 @@ class ItemFormViewModel(
     private val itemId: Long?,
     initialSection: FormSection,
     private val repository: ItemRepository,
+    private val notificationPermission: NotificationPermissionGate? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -59,6 +65,9 @@ class ItemFormViewModel(
         ),
     )
     val uiState: StateFlow<ItemFormUiState> = _uiState.asStateFlow()
+
+    /** The wait opened by the last save that asks for the notification permission, until handed off or ended. */
+    @Volatile private var permissionWait: LowStockPermissionWait? = null
 
     init {
         if (itemId != null) {
@@ -133,19 +142,57 @@ class ItemFormViewModel(
     /** "Cancel" in the duplicate name dialog: closes it and keeps the draft. */
     fun onDismissDuplicateName() = _uiState.update { it.copy(duplicateNamePrompt = null) }
 
+    /**
+     * The screen is launching the permission request for this save. The wait is handed to the request, whose answer
+     * ends it. Returns false when there is nothing to hand off (no wait, or it already ended).
+     */
+    fun onPermissionRequestLaunching(): Boolean {
+        val wait = permissionWait ?: return false
+        permissionWait = null
+        notificationPermission?.handOff(wait)
+        return true
+    }
+
+    /** A wait that was never handed to a request (save failed or cancelled, screen left) blocks its events. */
+    private fun abandonPermissionWait() {
+        val wait = permissionWait ?: return
+        permissionWait = null
+        notificationPermission?.abandonWait(wait)
+    }
+
+    override fun onCleared() {
+        abandonPermissionWait()
+    }
+
     private fun save(requireUniqueName: Boolean) {
         val current = _uiState.value
         if (current.saving || current.loading || current.savedItemId != null || current.duplicateNamePrompt != null) return
+        // A saved item that can notify (dose reminders on a schedule, or tracked supply for Low stock) asks for the
+        // notification permission if it was never granted. The save opens a wait first, so only the Low stock event this
+        // save creates waits for the answer instead of being blocked (DESIGN.md section 7).
+        val form = current.form
+        val canNotify = (form.dailyTimes.isNotEmpty() && form.remindersEnabled) || form.supplyTrackingEnabled
+        val askPermission = canNotify && notificationPermission?.shouldRequestPermission() == true
+        val wait = if (askPermission) notificationPermission?.openWait() else null
+        permissionWait = wait
         _uiState.update { it.copy(saving = true) }
         viewModelScope.launch {
-            val result = if (itemId == null) {
-                repository.createItem(current.form, requireUniqueName = requireUniqueName)
-            } else {
-                repository.updateItem(itemId, current.form)
+            val result = try {
+                if (itemId == null) {
+                    repository.createItem(current.form, requireUniqueName = requireUniqueName, permissionWait = wait)
+                } else {
+                    repository.updateItem(itemId, current.form, permissionWait = wait)
+                }
+            } catch (e: CancellationException) {
+                // Back while saving: the save may have committed, but no request follows, so its event is blocked.
+                abandonPermissionWait()
+                throw e
             }
+            if (result !is ItemSaveResult.Saved) abandonPermissionWait()
             _uiState.update { state ->
                 when (result) {
-                    is ItemSaveResult.Saved -> state.copy(saving = false, savedItemId = result.id)
+                    is ItemSaveResult.Saved ->
+                        state.copy(saving = false, savedItemId = result.id, requestNotificationPermission = askPermission)
                     // Keep the draft and reveal every section that holds an error.
                     is ItemSaveResult.Invalid -> state.copy(
                         saving = false,
@@ -166,7 +213,7 @@ class ItemFormViewModel(
     companion object {
         fun factory(container: AppContainer, itemId: Long?, initialSection: FormSection): ViewModelProvider.Factory =
             viewModelFactory {
-                initializer { ItemFormViewModel(itemId, initialSection, container.itemRepository) }
+                initializer { ItemFormViewModel(itemId, initialSection, container.itemRepository, container.reminderCoordinator) }
             }
     }
 }

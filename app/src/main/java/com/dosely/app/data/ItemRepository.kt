@@ -38,8 +38,10 @@ class ItemRepository(
     private val timeProvider: TimeProvider,
     private val reconciler: ScheduleReconciler = ScheduleReconciler(database, timeProvider),
     private val stock: StockRepository = StockRepository(database, timeProvider),
+    private val platformSync: PlatformSyncHook? = null,
 ) {
     private val dao = database.itemDao()
+    private val cancellations = PlatformCancellations(database)
 
     fun observeItems(): Flow<List<Item>> =
         dao.observeItemsWithTimes().map { rows -> rows.map { it.toDomain() } }
@@ -53,7 +55,17 @@ class ItemRepository(
      * ask the user and retry without the check ("Add anyway", AC 1.1.4). The check runs in the same
      * transaction as the insert.
      */
-    suspend fun createItem(form: ItemForm, requireUniqueName: Boolean = false): ItemSaveResult = database.withTransaction {
+    suspend fun createItem(
+        form: ItemForm,
+        requireUniqueName: Boolean = false,
+        permissionWait: LowStockPermissionWait? = null,
+    ): ItemSaveResult = afterCommit(createInTransaction(form, requireUniqueName, permissionWait))
+
+    private suspend fun createInTransaction(
+        form: ItemForm,
+        requireUniqueName: Boolean,
+        permissionWait: LowStockPermissionWait?,
+    ): ItemSaveResult = database.withTransaction {
         val valid = when (val result = ItemFormValidator.validate(form)) {
             is ItemValidation.Invalid -> return@withTransaction ItemSaveResult.Invalid(result.errors)
             is ItemValidation.Valid -> result.item
@@ -84,12 +96,15 @@ class ItemRepository(
         reconciler.reconcileInTransaction(id, instant, zone)
         // A new item is initially ineligible, so a tracked, scheduled item created at or below its threshold is a
         // new Low stock qualification (DESIGN.md section 7).
-        stock.recordLowStockTransition(id, before = false, now = instant)
+        stock.recordLowStockTransition(id, before = false, now = instant, permissionWait = permissionWait)
         ItemSaveResult.Saved(id)
     }
 
     /** Commits the whole edit form for [id]. Returns the same ID, the field errors, or NotFound. */
-    suspend fun updateItem(id: Long, form: ItemForm): ItemSaveResult = database.withTransaction {
+    suspend fun updateItem(id: Long, form: ItemForm, permissionWait: LowStockPermissionWait? = null): ItemSaveResult =
+        afterCommit(updateInTransaction(id, form, permissionWait))
+
+    private suspend fun updateInTransaction(id: Long, form: ItemForm, permissionWait: LowStockPermissionWait?): ItemSaveResult = database.withTransaction {
         val valid = when (val result = ItemFormValidator.validate(form)) {
             is ItemValidation.Invalid -> return@withTransaction ItemSaveResult.Invalid(result.errors)
             is ItemValidation.Valid -> result.item
@@ -121,13 +136,28 @@ class ItemRepository(
         // pending scheduled and snoozed plan (AC 2.2.2).
         reconciler.reconcileInTransaction(id, instant, zone)
         // Schedule, count, threshold and tracking changes can each create a new Low stock qualification.
-        stock.recordLowStockTransition(id, lowStockBefore, instant)
+        stock.recordLowStockTransition(id, lowStockBefore, instant, permissionWait)
         ItemSaveResult.Saved(id)
     }
 
-    /** Deletes the item; its daily times, doses, reminder plans and stock events cascade with it. */
-    suspend fun deleteItem(id: Long): Boolean = database.withTransaction {
-        dao.deleteItem(id) > 0
+    /**
+     * Deletes the item; its daily times, doses, reminder plans and stock events cascade with it. Every Android alarm
+     * and notification tied to the item is recorded as a pending platform cancellation in the same transaction,
+     * before the cascade removes the rows that identify them, and cancelled after commit (DESIGN.md sections 4.2 and
+     * 8, AC 1.4.1).
+     */
+    suspend fun deleteItem(id: Long): Boolean = afterCommit(
+        database.withTransaction {
+            if (dao.getItem(id) == null) return@withTransaction false
+            cancellations.everythingOfItem(id)
+            dao.deleteItem(id) > 0
+        },
+    )
+
+    /** Runs the Android work that follows a committed change (DESIGN.md section 7) and passes [result] through. */
+    private suspend fun <T> afterCommit(result: T): T {
+        platformSync?.afterCommit()
+        return result
     }
 
     /** Keeps unchanged time rows (and their activation cutoff), removes dropped times and adds new ones. */

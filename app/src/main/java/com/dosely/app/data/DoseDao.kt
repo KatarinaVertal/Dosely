@@ -57,6 +57,13 @@ interface DoseDao {
     )
     suspend fun deleteFuturePending(itemId: Long, minutes: List<Int>, now: Long): Int
 
+    /** The doses [deleteFuturePending] would delete, so their Android work can be recorded first. */
+    @Query(
+        "SELECT id FROM doses WHERE item_id = :itemId AND status = 'PENDING' AND scheduled_at > :now " +
+            "AND minute_of_day IN (:minutes)",
+    )
+    suspend fun getFuturePendingIds(itemId: Long, minutes: List<Int>, now: Long): List<Long>
+
     /**
      * Streams the occurrences Today can show (DESIGN.md section 4.4): every dose from [fromDate] on, plus every
      * answered dose recorded since [respondedSince], each with its item's name, reminder, schedule and stock facts.

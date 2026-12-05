@@ -1,5 +1,8 @@
 package com.dosely.app.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
@@ -48,6 +51,7 @@ import com.dosely.app.ui.refills.RefillsRoute
 import com.dosely.app.ui.refills.RefillsViewModel
 import com.dosely.app.ui.today.TodayRoute
 import com.dosely.app.ui.today.TodayViewModel
+import kotlinx.coroutines.flow.Flow
 
 const val SCHEDULE_SYNC_ERROR = "Couldn't update your dose schedule. Your saved items are unchanged."
 const val SCHEDULE_SYNC_RETRY = "Retry"
@@ -61,6 +65,8 @@ const val SCHEDULE_SYNC_SNACKBAR_TAG = "schedule_sync_snackbar"
 fun DoselyApp(
     container: AppContainer,
     navController: NavHostController = rememberNavController(),
+    /** A dose notification was tapped while the app was open (DESIGN.md section 8). */
+    openTodayRequests: Flow<Unit>? = null,
 ) {
     val navigateToTab: (TopLevelDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
@@ -72,6 +78,24 @@ fun DoselyApp(
     // Pops only when the entry is still on top, so a double callback cannot leave the list as well.
     val popIfCurrent: (NavBackStackEntry) -> Unit = { entry ->
         if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack()
+    }
+
+    LaunchedEffect(openTodayRequests) { openTodayRequests?.collect { navigateToTab(TopLevelDestination.TODAY) } }
+
+    // Android 13+ notification runtime permission (DESIGN.md section 8). It is requested after the user saves an item
+    // that can notify, never at launch. The answer is passed on so a Low stock event created by that save is posted
+    // once on grant or blocked on denial (DESIGN.md section 7); screens re-read the permission state on resume.
+    val gate = container.reminderCoordinator
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        container.backgroundScope.launch { gate.requestAnswered(granted) }
+    }
+    val requestNotificationPermission: () -> Unit = {
+        val launched = container.reminderPlatform.shouldRequestNotificationPermission() &&
+            runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess
+        // Not shown (already decided, or the launch failed): the current state is the answer, so the wait always ends.
+        if (!launched) {
+            container.backgroundScope.launch { gate.requestAnswered(container.reminderPlatform.notificationsEnabled()) }
+        }
     }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -147,6 +171,7 @@ fun DoselyApp(
                     viewModel = viewModel(factory = ItemFormViewModel.factory(container, null, FormSection.BASIC)),
                     onClose = { popIfCurrent(entry) },
                     onSaved = { popIfCurrent(entry) },
+                    onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
             composable(
@@ -165,6 +190,7 @@ fun DoselyApp(
                     viewModel = viewModel(factory = ItemFormViewModel.factory(container, itemId, section)),
                     onClose = { popIfCurrent(entry) },
                     onSaved = { popIfCurrent(entry) },
+                    onRequestNotificationPermission = requestNotificationPermission,
                 )
             }
         }

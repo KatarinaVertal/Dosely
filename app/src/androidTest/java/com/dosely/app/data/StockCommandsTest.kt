@@ -14,6 +14,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -264,11 +265,12 @@ class StockCommandsTest {
         stock.updateRemainingCount(id, 3)
         assertEquals(1, events(id).size)
 
-        // Leaving and re-entering Low stock is a new qualification.
+        // Leaving Low stock withdraws the alert: the still pending event is discarded (DESIGN.md section 7, step 7).
         stock.updateRemainingCount(id, 20)
-        assertEquals(1, events(id).size)
+        assertTrue(events(id).isEmpty())
+        // Re-entering Low stock is a new qualification with its own event.
         stock.updateRemainingCount(id, 1)
-        assertEquals(2, events(id).size)
+        assertNotEquals(first.id, events(id).single().id)
     }
 
     @Test
@@ -281,10 +283,13 @@ class StockCommandsTest {
         update(id, form(480, 1200, count = 2, threshold = 3)) // still qualifies
         assertEquals(1, events(id).size)
 
-        // Removing the schedule leaves Low stock; a later schedule qualifies again.
+        // Removing the schedule leaves Low stock and discards the pending event (DESIGN.md section 7, step 7); a later
+        // schedule qualifies again with a new event.
+        val first = events(id).single()
         update(id, form(count = 2, threshold = 3))
+        assertTrue(events(id).isEmpty())
         update(id, form(600, count = 2, threshold = 3))
-        assertEquals(2, events(id).size)
+        assertNotEquals(first.id, events(id).single().id)
     }
 
     @Test
@@ -320,19 +325,20 @@ class StockCommandsTest {
         assertEquals(3, item(id).remainingCount)
         assertEquals(1, events(id).size)
 
-        // Undo restores 4: the item leaves Low stock and Undo itself records nothing.
+        // Undo restores 4: the item leaves Low stock, Undo records no event and the still pending one is discarded
+        // (DESIGN.md section 7, step 7).
         assertEquals(DoseCommandResult.APPLIED, act(dose(id, 480), DoseAction.UNDO))
         assertEquals(4, item(id).remainingCount)
-        assertEquals(1, events(id).size)
+        assertTrue(events(id).isEmpty())
 
         // A new Taken is a new qualification; Skip, Remind later and a further Taken in Low stock are not.
         act(dose(id, 480), DoseAction.TAKEN)
-        assertEquals(2, events(id).size)
+        assertEquals(1, events(id).size)
         act(dose(id, 1200), DoseAction.SKIP)
         assertEquals(DoseCommandResult.APPLIED, act(dose(id, 1200), DoseAction.UNDO))
         act(dose(id, 1200), DoseAction.TAKEN)
         assertEquals(2, item(id).remainingCount)
-        assertEquals(2, events(id).size)
+        assertEquals(1, events(id).size)
     }
 
     @Test
@@ -340,12 +346,13 @@ class StockCommandsTest {
         val id = create(form(480, 1200, count = 4, threshold = 4)) // qualifies at creation
         assertEquals(1, events(id).size)
         update(id, form(480, 1200, count = 5, countEdited = true, threshold = 4)) // leaves Low stock
+        assertTrue(events(id).isEmpty()) // the pending event is discarded (DESIGN.md section 7, step 7)
         setNow("2026-12-04T08:00")
 
         act(dose(id, 480), DoseAction.REMIND_LATER)
         act(dose(id, 480), DoseAction.SKIP)
         assertEquals(5, item(id).remainingCount)
-        assertEquals(1, events(id).size)
+        assertTrue(events(id).isEmpty())
     }
 
     @Test
@@ -368,10 +375,12 @@ class StockCommandsTest {
         val id = create(form(480, count = 2, threshold = 3))
         assertEquals(1, events(id).size)
 
+        val first = events(id).single()
+        // Tracking off leaves Low stock: the pending event is discarded (DESIGN.md section 7, step 7).
         update(id, form(480, tracked = false))
-        assertEquals(1, events(id).size)
+        assertTrue(events(id).isEmpty())
         update(id, form(480, tracked = true, count = 2, threshold = 3))
-        assertEquals(2, events(id).size)
+        assertNotEquals(first.id, events(id).single().id)
     }
 
     @Test
@@ -396,8 +405,9 @@ class StockCommandsTest {
         assertEquals(2L, item(id).manualCountRevision)
         val count = item(id).remainingCount
         assertTrue(count == 2 || count == 7)
-        // Either order enters Low stock (2 <= 3) exactly once: 10 -> 2 -> 7 or 10 -> 7 -> 2.
-        assertEquals(1, events(id).size)
+        // Either order enters Low stock (2 <= 3) exactly once. 10 -> 7 -> 2 ends in Low stock with one event;
+        // 10 -> 2 -> 7 leaves it again, which withdraws the pending event (DESIGN.md section 7, step 7).
+        assertEquals(if (count == 2) 1 else 0, events(id).size)
     }
 
     // The alert event is written inside the same transaction as the change that caused it: if the event cannot be

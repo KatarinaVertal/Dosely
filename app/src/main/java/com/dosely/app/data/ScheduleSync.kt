@@ -13,8 +13,15 @@ import kotlinx.coroutines.sync.withLock
  * the app (DESIGN.md sections 8 and 11). [ScheduleReconciler.reconcileAll] runs in one transaction, so a failure
  * rolls back and the saved items, doses and reminder plans stay as they were. The failure is exposed through
  * [failure] so the UI can show a brief error with Retry; the next resume retries as well.
+ *
+ * After each pass, successful or not, [platformSync] reconciles the Android side from stored state: it retries
+ * recorded cancellations, arms current plans, posts pending Low stock events and re-arms the maintenance alarm that
+ * extends the rolling horizon (DESIGN.md sections 4.4 and 8).
  */
-class ScheduleSync(private val reconciler: ScheduleReconciler) {
+class ScheduleSync(
+    private val reconciler: ScheduleReconciler,
+    private val platformSync: PlatformSyncHook? = null,
+) {
 
     private val mutex = Mutex()
     private var failures = 0L
@@ -24,7 +31,13 @@ class ScheduleSync(private val reconciler: ScheduleReconciler) {
     val failure: StateFlow<Long?> = _failure.asStateFlow()
 
     /** Reconciles every item. Returns false, and keeps the app running, when the pass could not be written. */
-    suspend fun run(): Boolean = mutex.withLock {
+    suspend fun run(): Boolean {
+        val succeeded = reconcile()
+        platformSync?.afterCommit()
+        return succeeded
+    }
+
+    private suspend fun reconcile(): Boolean = mutex.withLock {
         try {
             reconciler.reconcileAll()
             _failure.value = null

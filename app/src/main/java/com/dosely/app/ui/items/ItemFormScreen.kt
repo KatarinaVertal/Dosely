@@ -99,9 +99,17 @@ fun ItemFormRoute(
     viewModel: ItemFormViewModel,
     onClose: () -> Unit,
     onSaved: (Long) -> Unit,
+    onRequestNotificationPermission: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(state.savedItemId) { state.savedItemId?.let(onSaved) }
+    LaunchedEffect(state.savedItemId) {
+        val id = state.savedItemId ?: return@LaunchedEffect
+        // The ViewModel decided before saving whether this save asks for the notification permission (DESIGN.md
+        // section 8); the request itself is launched by the activity-scoped launcher in DoselyApp, whose answer ends the
+        // wait handed off here. Leaving before this point ends the wait in the ViewModel and blocks its event.
+        if (state.requestNotificationPermission && viewModel.onPermissionRequestLaunching()) onRequestNotificationPermission()
+        onSaved(id)
+    }
     LaunchedEffect(state.missing) { if (state.missing) onClose() }
     ItemFormScreen(
         state = state,

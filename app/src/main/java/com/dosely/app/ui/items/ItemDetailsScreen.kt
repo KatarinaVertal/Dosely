@@ -31,15 +31,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dosely.app.R
 import com.dosely.app.domain.Item
 import com.dosely.app.domain.StockRules
+import com.dosely.app.reminders.AndroidReminderPlatform
 import com.dosely.app.ui.components.ChildTopBar
 import com.dosely.app.ui.components.CountEditorDialog
 import com.dosely.app.ui.components.CountEditorUi
@@ -60,6 +63,8 @@ object ItemDetailsTags {
     const val UPDATE_COUNT = "item_details_update_count"
     const val REMAINING = "item_details_remaining"
     const val STOCK_STATUS = "item_details_stock_status"
+    const val NOTIFICATIONS_OFF = "item_details_notifications_off"
+    const val OPEN_SETTINGS = "item_details_open_notification_settings"
 }
 
 @Composable
@@ -71,6 +76,13 @@ fun ItemDetailsRoute(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val editor by viewModel.countEditor.editor.collectAsStateWithLifecycle()
+    val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
+    // Refresh the permission state on return from Android settings (DESIGN.md section 8).
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshNotificationAccess()
+        onPauseOrDispose { }
+    }
+    val context = LocalContext.current
     ItemDetailsScreen(
         state = state,
         editor = editor,
@@ -80,6 +92,8 @@ fun ItemDetailsRoute(
         onBack = onBack,
         onEdit = onEdit,
         onConfirmDelete = { viewModel.delete(onDeleted) },
+        notificationsBlocked = !notificationsEnabled,
+        onOpenNotificationSettings = { context.startActivity(AndroidReminderPlatform.notificationSettingsIntent(context)) },
     )
 }
 
@@ -94,6 +108,8 @@ fun ItemDetailsScreen(
     onBack: () -> Unit,
     onEdit: (FormSection) -> Unit,
     onConfirmDelete: () -> Unit,
+    notificationsBlocked: Boolean = false,
+    onOpenNotificationSettings: () -> Unit = {},
 ) {
     val item = (state as? ItemDetailsUiState.Loaded)?.item
     if (state is ItemDetailsUiState.Missing) {
@@ -112,6 +128,8 @@ fun ItemDetailsScreen(
                 onEdit = onEdit,
                 onEditCount = { onEditCount(item) },
                 onConfirmDelete = onConfirmDelete,
+                notificationsBlocked = notificationsBlocked,
+                onOpenNotificationSettings = onOpenNotificationSettings,
                 modifier = Modifier.padding(padding),
             )
         }
@@ -128,6 +146,8 @@ private fun ItemDetailsContent(
     onEdit: (FormSection) -> Unit,
     onEditCount: () -> Unit,
     onConfirmDelete: () -> Unit,
+    notificationsBlocked: Boolean,
+    onOpenNotificationSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
@@ -147,6 +167,9 @@ private fun ItemDetailsContent(
             if (item.hasSchedule) {
                 LabeledValue("Dose times", item.dailyTimes.joinToString(", ") { formatMinuteOfDay(it, is24Hour) })
                 LabeledValue("Dose reminders", if (item.remindersEnabled) "On" else "Off")
+                if (item.remindersEnabled && notificationsBlocked) {
+                    NotificationsOffNotice(onOpenNotificationSettings)
+                }
             } else {
                 Text("No schedule", style = MaterialTheme.typography.bodyLarge)
             }
@@ -245,6 +268,30 @@ private fun ItemDetailsContent(
             },
             modifier = Modifier.testTag(ItemDetailsTags.DELETE_DIALOG),
         )
+    }
+}
+
+/**
+ * AC 2.3.3: Android blocks Dosely's notifications while this item's dose reminders are on. Shown below the setting
+ * for as long as both hold; the schedule, statuses and in-app actions are unaffected.
+ */
+@Composable
+private fun NotificationsOffNotice(onOpenSettings: () -> Unit) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.testTag(ItemDetailsTags.NOTIFICATIONS_OFF),
+    ) {
+        Text(
+            text = "Notifications are turned off",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+        TextButton(
+            onClick = onOpenSettings,
+            modifier = Modifier
+                .heightIn(min = DoselyDimens.MinTouchTarget)
+                .testTag(ItemDetailsTags.OPEN_SETTINGS),
+        ) { Text("Open settings") }
     }
 }
 

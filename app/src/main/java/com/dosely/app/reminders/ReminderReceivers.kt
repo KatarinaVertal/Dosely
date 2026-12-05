@@ -1,0 +1,75 @@
+package com.dosely.app.reminders
+
+import android.app.AlarmManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import com.dosely.app.AppContainer
+import com.dosely.app.DoselyApplication
+import com.dosely.app.domain.DoseAction
+import kotlinx.coroutines.launch
+
+/** Runs [block] off the main thread while keeping the broadcast alive until it finishes. */
+private fun BroadcastReceiver.runAsync(context: Context, name: String, block: suspend (AppContainer) -> Unit) {
+    val container = (context.applicationContext as DoselyApplication).container
+    val pending = goAsync()
+    container.backgroundScope.launch {
+        try {
+            block(container)
+        } catch (e: Exception) {
+            Log.w(name, "Broadcast handling failed", e)
+        } finally {
+            pending.finish()
+        }
+    }
+}
+
+/**
+ * Reminder alarm delivery and the horizon maintenance alarm (DESIGN.md sections 4.4 and 8). A reminder callback
+ * validates the persisted plan and posts at most once; a maintenance callback runs the reconciliation pass, which
+ * extends the rolling horizon, arms the new plans and re-arms the next maintenance alarm.
+ */
+class ReminderAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            ReminderIntents.ACTION_DOSE_REMINDER -> {
+                val doseId = intent.getLongExtra(ReminderIntents.EXTRA_DOSE_ID, -1)
+                val revision = intent.getLongExtra(ReminderIntents.EXTRA_PLAN_REVISION, -1)
+                if (doseId < 0 || revision < 0) return
+                runAsync(context, TAG) { it.reminderCoordinator.deliverReminder(doseId, revision) }
+            }
+            ReminderIntents.ACTION_MAINTENANCE -> runAsync(context, TAG) { it.scheduleSync.run() }
+        }
+    }
+
+    private companion object {
+        const val TAG = "ReminderAlarmReceiver"
+    }
+}
+
+/** Taken, Skip and Remind later from a dose notification, through the shared dose command (DESIGN.md section 6). */
+class NotificationActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ReminderIntents.ACTION_DOSE_RESPONSE) return
+        val doseId = intent.getLongExtra(ReminderIntents.EXTRA_DOSE_ID, -1)
+        val planRevision = intent.getLongExtra(ReminderIntents.EXTRA_PLAN_REVISION, -1)
+        val responseRevision = intent.getLongExtra(ReminderIntents.EXTRA_RESPONSE_REVISION, -1)
+        val action = intent.getStringExtra(ReminderIntents.EXTRA_ACTION)
+            ?.let { name -> DoseAction.entries.firstOrNull { it.name == name } } ?: return
+        if (doseId < 0 || planRevision < 0 || responseRevision < 0) return
+        runAsync(context, TAG) { it.notificationActions.handle(doseId, action, responseRevision, planRevision) }
+    }
+
+    private companion object {
+        const val TAG = "NotificationActionReceiver"
+    }
+}
+
+/** Exact alarm access was granted: re-arm current plans so they use exact alarms (DESIGN.md section 8). */
+class ExactAlarmPermissionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) return
+        runAsync(context, "ExactAlarmPermissionReceiver") { it.reminderCoordinator.sync() }
+    }
+}
