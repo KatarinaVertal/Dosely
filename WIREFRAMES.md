@@ -27,6 +27,7 @@ Use these screen layouts alongside [DESIGN.md](DESIGN.md). [SPEC.md](SPEC.md) de
 | Dose cards | Chronological cards showing scheduled time, item name and state. Use **Pending**, **Overdue**, **Taken**, or **Missed**. Show **Out of stock** when applicable. |
 | Card actions | **Taken**, **Skip**, and **Remind later** when available. A recorded response can show **Undo** during its 15-minute window. |
 | Yesterday | Separate section when there are eligible prior-day doses. Show original date and time with applicable actions. |
+| Time zone notice | After a time zone change, a brief snackbar above the bottom navigation: “Your time zone changed. Your dose schedule may have shifted.” Shown once, the next time Today is shown. It has no action, disappears on its own and does not block the screen. |
 | Bottom navigation | **Today** · My Items · Refills |
 
 Future date selection shows a read-only preview. For the empty Today screen, show **No scheduled doses**, “Add an item with a daily schedule to see your upcoming doses here.”, and **Go to My Items**.
@@ -39,7 +40,7 @@ Future date selection shows a read-only preview. For the empty Today screen, sho
 | Current-day unanswered dose at or after its time | Original time and item name. The status shows **Overdue** once the time has passed. | **Taken**, **Skip**, and **Remind later** if the item still has a schedule and dose reminders are enabled |
 | Recorded response | Original time and **Taken** or **Missed** | **Undo** during the 15-minute window |
 | Yesterday | A separate section with the original date and time. Unanswered doses show **Overdue**. Answered doses follow the visibility rules in [SPEC.md](SPEC.md). | **Taken** and **Skip** for pending doses. **Undo** while available. |
-| Future date | Selected date and a chronological preview of scheduled doses | Date navigation |
+| Future date | Selected date and a chronological preview of scheduled doses. A dose answered before a time zone change moved it to this day shows its recorded status. | Date navigation |
 
 Show **Out of stock** alongside the dose status where applicable. Keep the original time on the card after **Remind later**.
 
