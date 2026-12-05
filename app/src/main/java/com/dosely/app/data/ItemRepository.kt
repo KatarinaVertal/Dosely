@@ -28,11 +28,16 @@ fun sameItemName(a: String, b: String): Boolean = a.trim().equals(b.trim(), igno
  * validates the form and changes the item, its daily times, its dose occurrences and their persisted
  * reminder plans in one Room transaction with one captured time (DESIGN.md section 4.4). The clock is
  * read at command execution.
+ *
+ * A count the user edited in the form is saved through [StockRepository.applyManualCount], the same manual count
+ * step as Item Details and Refills, and every create and update evaluates Low stock before and after the whole
+ * transaction (DESIGN.md section 7).
  */
 class ItemRepository(
     private val database: DoselyDatabase,
     private val timeProvider: TimeProvider,
     private val reconciler: ScheduleReconciler = ScheduleReconciler(database, timeProvider),
+    private val stock: StockRepository = StockRepository(database, timeProvider),
 ) {
     private val dao = database.itemDao()
 
@@ -77,6 +82,9 @@ class ItemRepository(
         dao.insertDailyTimes(valid.dailyTimes.map { DailyDoseTimeEntity(itemId = id, minuteOfDay = it, activeFrom = now) })
         // Occurrences from the save instant on (no retroactive doses, AC 2.1.3) and their reminder plans.
         reconciler.reconcileInTransaction(id, instant, zone)
+        // A new item is initially ineligible, so a tracked, scheduled item created at or below its threshold is a
+        // new Low stock qualification (DESIGN.md section 7).
+        stock.recordLowStockTransition(id, before = false, now = instant)
         ItemSaveResult.Saved(id)
     }
 
@@ -91,6 +99,7 @@ class ItemRepository(
         val zone = timeProvider.zone()
         val now = instant.toEpochMilli()
         val oldMinutes = dao.getDailyTimes(id).map { it.minuteOfDay }.toSet()
+        val lowStockBefore = stock.qualifiesAsLowStock(id)
 
         // DESIGN.md section 4.4: reconcile elapsed occurrences of the saved schedule first, so removing a time
         // preserves them, then drop the future pending occurrences of removed times (a changed time is a removal
@@ -100,12 +109,19 @@ class ItemRepository(
         replaceDailyTimes(id, valid.dailyTimes, now)
         val merged = merge(existing, valid)
         dao.updateItem(merged)
+        // A count the user edited is a committed manual count update: the shared stock step stores it and advances
+        // the revision, also for an unchanged value. Toggling tracking or editing other fields does not.
+        if (valid.supplyTrackingEnabled && valid.remainingCountEdited) {
+            stock.applyManualCount(id, valid.remainingCount!!)
+        }
         val remindersWereActive = existing.remindersEnabled && oldMinutes.isNotEmpty()
         val remindersActive = merged.remindersEnabled && valid.dailyTimes.isNotEmpty()
         if (remindersActive && !remindersWereActive) reconciler.rearmFuturePlans(id, instant)
         // Adds valid future occurrences and their plans. With an empty schedule or reminders off it cancels every
         // pending scheduled and snoozed plan (AC 2.2.2).
         reconciler.reconcileInTransaction(id, instant, zone)
+        // Schedule, count, threshold and tracking changes can each create a new Low stock qualification.
+        stock.recordLowStockTransition(id, lowStockBefore, instant)
         ItemSaveResult.Saved(id)
     }
 
@@ -130,14 +146,11 @@ class ItemRepository(
         val hasSchedule = valid.dailyTimes.isNotEmpty()
         // Supply tracking off preserves the last saved count and threshold (DESIGN.md section 7).
         val tracking = valid.supplyTrackingEnabled
-        val countRevision = if (tracking && valid.remainingCountEdited) {
-            existing.manualCountRevision + 1
-        } else {
-            existing.manualCountRevision
-        }
         // [existing] is the row re-read inside this transaction. The form captured its count and threshold when
         // it opened, so an unedited field keeps the current stored value instead of rolling back a newer change.
         // The form value is used only when the user edited the field or nothing is stored yet (first enabling).
+        // The manual count revision is never changed here: an edited count is re-applied right after this row is
+        // written through StockRepository.applyManualCount, which advances it.
         val remainingCount = when {
             !tracking -> existing.remainingCount
             valid.remainingCountEdited || existing.remainingCount == null -> valid.remainingCount
@@ -158,7 +171,6 @@ class ItemRepository(
             supplyTrackingEnabled = tracking,
             remainingCount = remainingCount,
             lowStockThreshold = lowStockThreshold,
-            manualCountRevision = countRevision,
         )
     }
 }

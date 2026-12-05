@@ -7,22 +7,32 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.dosely.app.FakeTimeProvider
 import com.dosely.app.InMemoryDatabaseRule
+import com.dosely.app.data.DoseCommandResult
+import com.dosely.app.data.DoseRepository
 import com.dosely.app.data.ItemRepository
 import com.dosely.app.data.ItemSaveResult
+import com.dosely.app.data.ScheduleReconciler
+import com.dosely.app.data.StockRepository
+import com.dosely.app.data.StockUpdateResult
+import com.dosely.app.domain.DoseAction
 import com.dosely.app.domain.ItemCategory
 import com.dosely.app.domain.ItemForm
 import com.dosely.app.ui.items.ItemFormViewModel
 import com.dosely.app.ui.navigation.FormSection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Instant
+import java.time.ZoneOffset
 
 /** The Edit form's ViewModel against a real in-memory Room database: a stale draft must not roll back stock. */
 @RunWith(AndroidJUnit4::class)
@@ -32,11 +42,17 @@ class ItemFormViewModelTest {
     val databaseRule = InMemoryDatabaseRule()
 
     private lateinit var repository: ItemRepository
+    private lateinit var stock: StockRepository
+    private lateinit var doses: DoseRepository
     private val store = ViewModelStore()
 
     @Before
     fun setUp() {
-        repository = ItemRepository(databaseRule.db, FakeTimeProvider(Instant.parse("2026-12-04T09:00:00Z")))
+        val db = databaseRule.db
+        val clock = FakeTimeProvider(Instant.parse("2026-12-04T09:00:00Z"), ZoneOffset.UTC)
+        stock = StockRepository(db, clock)
+        repository = ItemRepository(db, clock, ScheduleReconciler(db, clock), stock)
+        doses = DoseRepository(db, clock, stock)
     }
 
     // Clears the ViewModels before the database rule closes the database.
@@ -100,5 +116,61 @@ class ItemFormViewModelTest {
         assertEquals(10, saved.remainingCount)
         assertEquals(3, saved.lowStockThreshold)
         assertEquals(1L, saved.manualCountRevision)
+    }
+
+    // Real second writers: while the Edit form is open, Refills saves a count through the stock command and a Taken
+    // response deducts one. Saving the stale form with only a new name keeps both changes and the revision, so the
+    // later Undo still restores its deduction.
+    @Test
+    fun staleEditFormKeepsCountsWrittenMeanwhileByRefillsAndByTaken() = runBlocking {
+        val id = (
+            repository.createItem(
+                ItemForm(
+                    name = "Zinc", category = ItemCategory.SUPPLEMENT, dailyTimes = listOf(1200),
+                    supplyTrackingEnabled = true, remainingCount = "10", lowStockThreshold = "2",
+                ),
+            ) as ItemSaveResult.Saved
+            ).id
+        val viewModel = editViewModel(id)
+        val loaded = withTimeout(5_000) { viewModel.uiState.first { !it.loading } }
+        assertEquals("10", loaded.form.remainingCount)
+
+        assertEquals(StockUpdateResult.SAVED, stock.updateRemainingCount(id, 30))
+        val dose = databaseRule.db.doseDao().getDoses(id).first { it.originalDate == "2026-12-04" }
+        assertEquals(DoseCommandResult.APPLIED, doses.perform(dose.id, DoseAction.TAKEN, 0))
+
+        viewModel.onNameChange("Zinc 25 mg")
+        saveAndAwait(viewModel)
+
+        val saved = repository.observeItem(id).first()!!
+        assertEquals("Zinc 25 mg", saved.name)
+        assertEquals(29, saved.remainingCount)
+        assertEquals(2, saved.lowStockThreshold)
+        assertEquals(1L, saved.manualCountRevision)
+        assertEquals(DoseCommandResult.APPLIED, doses.perform(dose.id, DoseAction.UNDO, 1))
+        assertEquals(30, repository.observeItem(id).first()!!.remainingCount)
+    }
+
+    // A count edited in the form and a concurrent Refills save are both committed manual updates: the transactions
+    // serialize, the last one wins and neither revision increment is lost.
+    @Test
+    fun aFormCountEditAndAConcurrentRefillsSaveBothAdvanceTheRevision() = runBlocking {
+        val id = (
+            repository.createItem(
+                ItemForm(name = "Zinc", category = ItemCategory.SUPPLEMENT, supplyTrackingEnabled = true, remainingCount = "10", lowStockThreshold = "2"),
+            ) as ItemSaveResult.Saved
+            ).id
+        val viewModel = editViewModel(id)
+        withTimeout(5_000) { viewModel.uiState.first { !it.loading } }
+
+        viewModel.onRemainingCountChange("15")
+        val refills = async(Dispatchers.Default) { stock.updateRemainingCount(id, 4) }
+        saveAndAwait(viewModel)
+        assertEquals(StockUpdateResult.SAVED, refills.await())
+
+        val saved = repository.observeItem(id).first()!!
+        assertEquals(2L, saved.manualCountRevision)
+        assertTrue("count ${saved.remainingCount}", saved.remainingCount == 15 || saved.remainingCount == 4)
+        assertEquals(2, saved.lowStockThreshold)
     }
 }

@@ -165,4 +165,41 @@ class PersistenceTest {
             assertTrue(repo.observeItems().first().isEmpty())
         }
     }
+
+    /** AC 4.2.3: a manual count update and its Low stock event survive closing and reopening the app. */
+    @Test
+    fun aManualCountUpdateAndItsLowStockEventSurviveCloseAndReopen() {
+        val id = withStock { items, stock ->
+            val created = items.createItem(
+                ItemForm(
+                    name = "Iron", category = ItemCategory.MEDICATION, dailyTimes = listOf(1200),
+                    supplyTrackingEnabled = true, remainingCount = "10", lowStockThreshold = "3",
+                ),
+            ) as ItemSaveResult.Saved
+            assertEquals(StockUpdateResult.SAVED, stock.updateRemainingCount(created.id, 2))
+            created.id
+        }
+        withStock { items, _ ->
+            val saved = items.observeItem(id).first()!!
+            assertEquals(2, saved.remainingCount)
+            assertEquals(1L, saved.manualCountRevision)
+        }
+        val db = DoselyDatabase.build(context, dbName)
+        try {
+            val event = runBlocking { db.stockDao().getAlertEvents(id) }.single()
+            assertEquals(StockAlertState.PENDING, event.state)
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun <T> withStock(block: suspend (ItemRepository, StockRepository) -> T): T {
+        val db = DoselyDatabase.build(context, dbName)
+        try {
+            val stock = StockRepository(db, clock)
+            return runBlocking { block(ItemRepository(db, clock, ScheduleReconciler(db, clock), stock), stock) }
+        } finally {
+            db.close()
+        }
+    }
 }

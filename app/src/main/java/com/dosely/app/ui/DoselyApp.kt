@@ -44,7 +44,8 @@ import com.dosely.app.ui.items.MyItemsViewModel
 import com.dosely.app.ui.navigation.FormSection
 import com.dosely.app.ui.navigation.ItemRoutes
 import com.dosely.app.ui.navigation.TopLevelDestination
-import com.dosely.app.ui.refills.RefillsScreen
+import com.dosely.app.ui.refills.RefillsRoute
+import com.dosely.app.ui.refills.RefillsViewModel
 import com.dosely.app.ui.today.TodayRoute
 import com.dosely.app.ui.today.TodayViewModel
 
@@ -121,7 +122,12 @@ fun DoselyApp(
                 )
             }
             composable(TopLevelDestination.REFILLS.route) {
-                RefillsScreen(onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) })
+                RefillsRoute(
+                    viewModel = viewModel(factory = RefillsViewModel.factory(container)),
+                    // Back from Item Details returns to Refills (WIREFRAMES.md navigation flows).
+                    onOpenItem = { id -> navController.navigate(ItemRoutes.details(id)) },
+                    onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) },
+                )
             }
             composable(
                 route = ItemRoutes.DETAILS,

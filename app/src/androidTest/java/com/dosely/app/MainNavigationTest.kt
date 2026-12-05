@@ -50,6 +50,8 @@ class MainNavigationTest {
 
         composeRule.onNodeWithTag(TopLevelDestination.REFILLS.tabTestTag).performClick()
         assertOnlyTabSelected(TopLevelDestination.REFILLS)
+        // Refills reads Room asynchronously since step 6; wait for its empty state.
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText("No supplies tracked").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithText("No supplies tracked").assertIsDisplayed()
 
         composeRule.onNodeWithTag(TopLevelDestination.TODAY.tabTestTag).performClick()

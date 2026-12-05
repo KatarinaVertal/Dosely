@@ -27,6 +27,8 @@ abstract class DoselyDatabase : RoomDatabase() {
 
     abstract fun doseDao(): DoseDao
 
+    abstract fun stockDao(): StockDao
+
     companion object {
         const val NAME = "dosely.db"
 

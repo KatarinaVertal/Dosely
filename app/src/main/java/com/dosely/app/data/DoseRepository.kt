@@ -33,10 +33,14 @@ enum class DoseCommandResult {
  * and zone again at execution, compares the caller's expected revisions, validates eligibility with [DoseRules] and
  * then writes the dose, its plan and the item's count together. Reminder-plan changes are persisted in Room only;
  * the Android alarm and notification effects of those plans are reconciled by the step 7 adapter.
+ *
+ * Low stock is evaluated before and after each applied command; a new qualification caused by a Taken deduction (or
+ * any other change in the same transaction) persists one durable alert event with the response (DESIGN.md section 7).
  */
 class DoseRepository(
     private val database: DoselyDatabase,
     private val timeProvider: TimeProvider,
+    private val stock: StockRepository = StockRepository(database, timeProvider),
 ) {
 
     private val doseDao = database.doseDao()
@@ -69,13 +73,17 @@ class DoseRepository(
             return@withTransaction DoseCommandResult.STALE
         }
         val item = itemDao.getItem(dose.itemId) ?: return@withTransaction DoseCommandResult.UNAVAILABLE
+        val lowStockBefore = stock.qualifiesAsLowStock(item.id)
         val applied = when (action) {
             DoseAction.TAKEN -> respond(dose, item, DoseStatus.TAKEN, now, today)
             DoseAction.SKIP -> respond(dose, item, DoseStatus.MISSED, now, today)
             DoseAction.REMIND_LATER -> remindLater(dose, item, now, today)
             DoseAction.UNDO -> undo(dose, item, now, today)
         }
-        if (applied) DoseCommandResult.APPLIED else DoseCommandResult.UNAVAILABLE
+        if (!applied) return@withTransaction DoseCommandResult.UNAVAILABLE
+        // Taken can move the item into Low stock; Undo can only move it out, so a later Taken can alert again.
+        stock.recordLowStockTransition(item.id, lowStockBefore, now)
+        DoseCommandResult.APPLIED
     }
 
     /**

@@ -39,7 +39,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dosely.app.R
 import com.dosely.app.domain.Item
+import com.dosely.app.domain.StockRules
 import com.dosely.app.ui.components.ChildTopBar
+import com.dosely.app.ui.components.CountEditorDialog
+import com.dosely.app.ui.components.CountEditorUi
 import com.dosely.app.ui.components.formatMinuteOfDay
 import com.dosely.app.ui.components.is24HourClock
 import com.dosely.app.ui.navigation.FormSection
@@ -54,6 +57,9 @@ object ItemDetailsTags {
     const val EDIT_ITEM = "item_details_edit_item"
     const val EDIT_SCHEDULE = "item_details_edit_schedule"
     const val EDIT_SUPPLY = "item_details_edit_supply"
+    const val UPDATE_COUNT = "item_details_update_count"
+    const val REMAINING = "item_details_remaining"
+    const val STOCK_STATUS = "item_details_stock_status"
 }
 
 @Composable
@@ -64,8 +70,13 @@ fun ItemDetailsRoute(
     onDeleted: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val editor by viewModel.countEditor.editor.collectAsStateWithLifecycle()
     ItemDetailsScreen(
         state = state,
+        editor = editor,
+        onEditCount = viewModel::onEditCount,
+        onSaveCount = viewModel.countEditor::save,
+        onDismissEditor = viewModel.countEditor::dismiss,
         onBack = onBack,
         onEdit = onEdit,
         onConfirmDelete = { viewModel.delete(onDeleted) },
@@ -76,6 +87,10 @@ fun ItemDetailsRoute(
 @Composable
 fun ItemDetailsScreen(
     state: ItemDetailsUiState,
+    editor: CountEditorUi?,
+    onEditCount: (Item) -> Unit,
+    onSaveCount: (Int) -> Unit,
+    onDismissEditor: () -> Unit,
     onBack: () -> Unit,
     onEdit: (FormSection) -> Unit,
     onConfirmDelete: () -> Unit,
@@ -95,10 +110,14 @@ fun ItemDetailsScreen(
             ItemDetailsContent(
                 item = item,
                 onEdit = onEdit,
+                onEditCount = { onEditCount(item) },
                 onConfirmDelete = onConfirmDelete,
                 modifier = Modifier.padding(padding),
             )
         }
+    }
+    if (editor != null && item != null) {
+        CountEditorDialog(editor = editor, onSave = onSaveCount, onDismiss = onDismissEditor)
     }
 }
 
@@ -107,6 +126,7 @@ fun ItemDetailsScreen(
 private fun ItemDetailsContent(
     item: Item,
     onEdit: (FormSection) -> Unit,
+    onEditCount: () -> Unit,
     onConfirmDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -133,8 +153,33 @@ private fun ItemDetailsContent(
         }
         DetailsSection("Supply tracking") {
             if (item.supplyTrackingEnabled) {
-                LabeledValue("Remaining doses", item.remainingCount?.toString() ?: "")
+                LabeledValue(
+                    "Remaining doses",
+                    item.remainingCount?.toString() ?: "",
+                    valueModifier = Modifier.testTag(ItemDetailsTags.REMAINING),
+                )
                 LabeledValue("Low stock threshold", item.lowStockThreshold?.toString() ?: "")
+                // Applicable stock status (WIREFRAMES.md Item Details), in text as well as color.
+                val status = when {
+                    StockRules.isOutOfStock(item.supplyTrackingEnabled, item.hasSchedule, item.remainingCount) -> "Out of stock"
+                    StockRules.isLowStock(item) -> "Low stock"
+                    else -> null
+                }
+                if (status != null) {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag(ItemDetailsTags.STOCK_STATUS),
+                    )
+                }
+                // Manual count update with the same save command as Refills (DESIGN.md section 3.1).
+                OutlinedButton(
+                    onClick = onEditCount,
+                    modifier = Modifier
+                        .heightIn(min = DoselyDimens.MinTouchTarget)
+                        .testTag(ItemDetailsTags.UPDATE_COUNT),
+                ) { Text("Update count") }
             } else {
                 Text("Supply tracking is off", style = MaterialTheme.typography.bodyLarge)
             }
@@ -222,9 +267,9 @@ private fun DetailsSection(title: String, content: @Composable ColumnScope.() ->
 }
 
 @Composable
-private fun LabeledValue(label: String, value: String) {
+private fun LabeledValue(label: String, value: String, valueModifier: Modifier = Modifier) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+        Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = valueModifier)
     }
 }
