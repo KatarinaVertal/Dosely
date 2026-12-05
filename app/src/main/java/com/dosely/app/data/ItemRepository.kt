@@ -25,12 +25,14 @@ fun sameItemName(a: String, b: String): Boolean = a.trim().equals(b.trim(), igno
 
 /**
  * Application-scoped item commands and queries (DESIGN.md section 5, "Item commands"). Every write
- * validates the form and changes the item and its daily times in one Room transaction. The clock is
+ * validates the form and changes the item, its daily times, its dose occurrences and their persisted
+ * reminder plans in one Room transaction with one captured time (DESIGN.md section 4.4). The clock is
  * read at command execution.
  */
 class ItemRepository(
     private val database: DoselyDatabase,
     private val timeProvider: TimeProvider,
+    private val reconciler: ScheduleReconciler = ScheduleReconciler(database, timeProvider),
 ) {
     private val dao = database.itemDao()
 
@@ -54,7 +56,9 @@ class ItemRepository(
         if (requireUniqueName && dao.getItemNames().any { sameItemName(it, valid.name) }) {
             return@withTransaction ItemSaveResult.DuplicateName(valid.name)
         }
-        val now = timeProvider.now().toEpochMilli()
+        val instant = timeProvider.now()
+        val zone = timeProvider.zone()
+        val now = instant.toEpochMilli()
         val hasSchedule = valid.dailyTimes.isNotEmpty()
         val id = dao.insertItem(
             ItemEntity(
@@ -71,6 +75,8 @@ class ItemRepository(
             ),
         )
         dao.insertDailyTimes(valid.dailyTimes.map { DailyDoseTimeEntity(itemId = id, minuteOfDay = it, activeFrom = now) })
+        // Occurrences from the save instant on (no retroactive doses, AC 2.1.3) and their reminder plans.
+        reconciler.reconcileInTransaction(id, instant, zone)
         ItemSaveResult.Saved(id)
     }
 
@@ -81,10 +87,25 @@ class ItemRepository(
             is ItemValidation.Valid -> result.item
         }
         val existing = dao.getItem(id) ?: return@withTransaction ItemSaveResult.NotFound
-        val now = timeProvider.now().toEpochMilli()
+        val instant = timeProvider.now()
+        val zone = timeProvider.zone()
+        val now = instant.toEpochMilli()
+        val oldMinutes = dao.getDailyTimes(id).map { it.minuteOfDay }.toSet()
 
+        // DESIGN.md section 4.4: reconcile elapsed occurrences of the saved schedule first, so removing a time
+        // preserves them, then drop the future pending occurrences of removed times (a changed time is a removal
+        // plus an addition) and plan the new schedule at the same captured instant.
+        reconciler.reconcileInTransaction(id, instant, zone)
+        reconciler.removeFutureOccurrences(id, oldMinutes - valid.dailyTimes.toSet(), instant)
         replaceDailyTimes(id, valid.dailyTimes, now)
-        dao.updateItem(merge(existing, valid))
+        val merged = merge(existing, valid)
+        dao.updateItem(merged)
+        val remindersWereActive = existing.remindersEnabled && oldMinutes.isNotEmpty()
+        val remindersActive = merged.remindersEnabled && valid.dailyTimes.isNotEmpty()
+        if (remindersActive && !remindersWereActive) reconciler.rearmFuturePlans(id, instant)
+        // Adds valid future occurrences and their plans. With an empty schedule or reminders off it cancels every
+        // pending scheduled and snoozed plan (AC 2.2.2).
+        reconciler.reconcileInTransaction(id, instant, zone)
         ItemSaveResult.Saved(id)
     }
 

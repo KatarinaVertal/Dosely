@@ -1,0 +1,173 @@
+package com.dosely.app.data
+
+import androidx.room.withTransaction
+import com.dosely.app.domain.DailyTimeRule
+import com.dosely.app.domain.DosePlanner
+import com.dosely.app.domain.TimeProvider
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** What one reconciliation pass changed, and when the rolling horizon must be extended again. */
+data class ReconcileResult(
+    val insertedDoses: Int = 0,
+    val relinkedDoses: Int = 0,
+    val reResolvedDoses: Int = 0,
+    val createdPlans: Int = 0,
+    val cancelledPlans: Int = 0,
+    val nextHorizonRefresh: Instant? = null,
+) {
+    operator fun plus(other: ReconcileResult) = ReconcileResult(
+        insertedDoses + other.insertedDoses,
+        relinkedDoses + other.relinkedDoses,
+        reResolvedDoses + other.reResolvedDoses,
+        createdPlans + other.createdPlans,
+        cancelledPlans + other.cancelledPlans,
+        nextHorizonRefresh ?: other.nextHorizonRefresh,
+    )
+}
+
+/**
+ * Rebuilds dose occurrences and their persisted reminder plans from the saved schedule (DESIGN.md section 4.4).
+ *
+ * Occurrences: fills yesterday and today (downtime recovery) and the five preview days, never before a time's
+ * activation cutoff; reuses an existing row in the same item/date/time slot; re-resolves future pending
+ * occurrences in the current zone; never deletes or rewrites elapsed or answered rows.
+ *
+ * Reminder plans (Room side only; the Android adapter of step 7 arms, cancels and expires the platform work):
+ * while the item has a schedule and dose reminders on, every future pending occurrence without a plan gets a
+ * SCHEDULED/PENDING plan due at its scheduled instant (revision 1). A re-resolved occurrence moves its pending
+ * SCHEDULED plan and advances the revision. Without a schedule or with reminders off, every PENDING plan
+ * (scheduled and snoozed) is CANCELLED with an advanced revision.
+ *
+ * Callers run on app launch/resume ([reconcileAll]) and inside each schedule save ([reconcileInTransaction]).
+ */
+class ScheduleReconciler(
+    private val database: DoselyDatabase,
+    private val timeProvider: TimeProvider,
+) {
+    private val itemDao = database.itemDao()
+    private val doseDao = database.doseDao()
+
+    /** Reconciles every item in one transaction with one captured time and zone. */
+    suspend fun reconcileAll(): ReconcileResult = database.withTransaction {
+        val now = timeProvider.now()
+        val zone = timeProvider.zone()
+        doseDao.getItemIds().fold(ReconcileResult(nextHorizonRefresh = DosePlanner.nextHorizonRefresh(now, zone))) { acc, id ->
+            acc + reconcileInTransaction(id, now, zone)
+        }
+    }
+
+    /** Reconciles one item in its own transaction. */
+    suspend fun reconcileItem(itemId: Long): ReconcileResult = database.withTransaction {
+        val now = timeProvider.now()
+        val zone = timeProvider.zone()
+        reconcileInTransaction(itemId, now, zone).copy(nextHorizonRefresh = DosePlanner.nextHorizonRefresh(now, zone))
+    }
+
+    /** Must run inside a Room transaction; [now] and [zone] are the caller's captured values. */
+    internal suspend fun reconcileInTransaction(itemId: Long, now: Instant, zone: ZoneId): ReconcileResult {
+        val item = itemDao.getItem(itemId) ?: return ReconcileResult()
+        val times = itemDao.getDailyTimes(itemId)
+        val nowMs = now.toEpochMilli()
+
+        // 1. Zone change: future pending occurrences follow their wall-clock time in the current zone.
+        var reResolved = 0
+        val slots = HashMap<Pair<String, Int>, DoseEntity>()
+        for (dose in doseDao.getDoses(itemId)) {
+            var current = dose
+            if (dose.status == DoseStatus.PENDING) {
+                val moved = DosePlanner.reResolve(
+                    LocalDate.parse(dose.originalDate), dose.minuteOfDay, dose.scheduledAt, now, zone,
+                )
+                if (moved != null) {
+                    val movedMs = moved.toEpochMilli()
+                    doseDao.updateScheduledAt(dose.id, movedMs)
+                    val plan = doseDao.getReminder(dose.id)
+                    if (plan != null && plan.kind == ReminderKind.SCHEDULED && plan.state == ReminderState.PENDING) {
+                        doseDao.rescheduleReminder(dose.id, movedMs)
+                    }
+                    current = dose.copy(scheduledAt = movedMs)
+                    reResolved++
+                }
+            }
+            slots[current.originalDate to current.minuteOfDay] = current
+        }
+
+        // 2. Missing occurrences for yesterday, today and the horizon, respecting each activation cutoff.
+        var inserted = 0
+        var relinked = 0
+        val rules = times.map { DailyTimeRule(it.id, it.minuteOfDay, it.activeFrom) }
+        for (planned in DosePlanner.plan(rules, now, zone)) {
+            val key = planned.originalDate.toString() to planned.minuteOfDay
+            val existing = slots[key]
+            if (existing == null) {
+                val dose = DoseEntity(
+                    itemId = itemId,
+                    dailyDoseTimeId = planned.dailyTimeId,
+                    originalDate = key.first,
+                    minuteOfDay = planned.minuteOfDay,
+                    scheduledAt = planned.scheduledAt.toEpochMilli(),
+                )
+                slots[key] = dose.copy(id = doseDao.insertDose(dose))
+                inserted++
+            } else if (existing.dailyDoseTimeId != planned.dailyTimeId) {
+                // Reuse the occurrence already in this slot (e.g. an answered dose of a time that was re-added).
+                doseDao.relinkDose(existing.id, planned.dailyTimeId)
+                slots[key] = existing.copy(dailyDoseTimeId = planned.dailyTimeId)
+                relinked++
+            }
+        }
+
+        // 3. Persisted reminder plans.
+        var created = 0
+        var cancelled = 0
+        if (item.remindersEnabled && times.isNotEmpty()) {
+            val planned = doseDao.getReminders(itemId).mapTo(HashSet()) { it.doseId }
+            for (dose in slots.values) {
+                if (dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs && dose.id !in planned) {
+                    doseDao.insertReminder(
+                        DoseReminderEntity(
+                            doseId = dose.id,
+                            kind = ReminderKind.SCHEDULED,
+                            dueAt = dose.scheduledAt,
+                            planRevision = 1,
+                            state = ReminderState.PENDING,
+                        ),
+                    )
+                    created++
+                }
+            }
+        } else {
+            cancelled = doseDao.cancelPendingReminders(itemId)
+        }
+        return ReconcileResult(inserted, relinked, reResolved, created, cancelled)
+    }
+
+    /**
+     * Schedule edit, removal side: deletes the future pending occurrences of [removedMinutes] (their plans cascade).
+     * Elapsed and answered occurrences stay. Must run inside the save transaction after the elapsed occurrences of
+     * the old schedule were reconciled.
+     */
+    internal suspend fun removeFutureOccurrences(itemId: Long, removedMinutes: Collection<Int>, now: Instant): Int =
+        if (removedMinutes.isEmpty()) 0 else doseDao.deleteFuturePending(itemId, removedMinutes.toList(), now.toEpochMilli())
+
+    /**
+     * Dose reminders became effective again (turned on, or a schedule added to an item with the toggle on):
+     * re-arms the cancelled plans of future pending occurrences as SCHEDULED plans with an advanced revision.
+     * Occurrences without a plan get one from the following reconciliation.
+     */
+    internal suspend fun rearmFuturePlans(itemId: Long, now: Instant): Int {
+        val nowMs = now.toEpochMilli()
+        val plans = doseDao.getReminders(itemId).associateBy { it.doseId }
+        var rearmed = 0
+        for (dose in doseDao.getDoses(itemId)) {
+            val plan = plans[dose.id] ?: continue
+            if (dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs && plan.state == ReminderState.CANCELLED) {
+                doseDao.rescheduleReminder(dose.id, dose.scheduledAt)
+                rearmed++
+            }
+        }
+        return rearmed
+    }
+}

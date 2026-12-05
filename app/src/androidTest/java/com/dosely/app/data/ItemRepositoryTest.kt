@@ -22,6 +22,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Instant
+import java.time.ZoneOffset
 
 /** Room integration tests with a fresh in-memory database per test (DESIGN.md section 9). */
 @RunWith(AndroidJUnit4::class)
@@ -37,7 +38,7 @@ class ItemRepositoryTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, DoselyDatabase::class.java).build()
-        clock = FakeTimeProvider(t0)
+        clock = FakeTimeProvider(t0, ZoneOffset.UTC)
         repository = ItemRepository(db, clock)
     }
 
@@ -382,24 +383,30 @@ class ItemRepositoryTest {
         val doomed = create(ItemForm(name = "A", category = ItemCategory.MEDICATION, dailyTimes = listOf(480)))
         val kept = create(ItemForm(name = "B", category = ItemCategory.MEDICATION, dailyTimes = listOf(480)))
         listOf(doomed, kept).forEach { id ->
+            // Today's 08:00 (UTC) had elapsed at creation, so the planner left the slot free for an elapsed row
+            // with a snoozed plan; the generated future rows carry their own scheduled plans.
             exec(
                 "INSERT INTO doses (item_id, daily_dose_time_id, original_date, minute_of_day, scheduled_at) " +
                     "SELECT $id, id, '2026-12-04', 480, 0 FROM daily_dose_times WHERE item_id = $id",
             )
             exec(
                 "INSERT INTO dose_reminders (dose_id, kind, due_at, plan_revision, state) " +
-                    "SELECT id, 'SCHEDULED', 0, 1, 'PENDING' FROM doses WHERE item_id = $id",
+                    "SELECT id, 'SNOOZED', 0, 1, 'PENDING' FROM doses WHERE item_id = $id AND original_date = '2026-12-04'",
             )
             exec("INSERT INTO stock_alert_events (item_id, created_at, state) VALUES ($id, 0, 'POSTED')")
         }
+        val keptDoses = count("SELECT COUNT(*) FROM doses WHERE item_id = $kept")
+        val keptPlans = count("SELECT COUNT(*) FROM dose_reminders r JOIN doses d ON d.id = r.dose_id WHERE d.item_id = $kept")
+        assertTrue(keptDoses > 1)
+        assertEquals(keptDoses, keptPlans)
 
         assertTrue(repository.deleteItem(doomed))
 
         assertEquals(listOf(kept), repository.observeItems().first().map { it.id })
         assertEquals(0L, count("SELECT COUNT(*) FROM daily_dose_times WHERE item_id = $doomed"))
         assertEquals(0L, count("SELECT COUNT(*) FROM doses WHERE item_id = $doomed"))
-        assertEquals(1L, count("SELECT COUNT(*) FROM doses"))
-        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders"))
+        assertEquals(keptDoses, count("SELECT COUNT(*) FROM doses"))
+        assertEquals(keptPlans, count("SELECT COUNT(*) FROM dose_reminders"))
         assertEquals(1L, count("SELECT COUNT(*) FROM stock_alert_events"))
         assertEquals(1L, count("SELECT COUNT(*) FROM daily_dose_times"))
         assertFalse(repository.deleteItem(doomed))
