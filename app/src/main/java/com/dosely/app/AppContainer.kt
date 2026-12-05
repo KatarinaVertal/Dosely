@@ -1,5 +1,6 @@
 package com.dosely.app
 
+import com.dosely.app.data.DoseRepository
 import com.dosely.app.data.DoselyDatabase
 import com.dosely.app.data.ItemRepository
 import com.dosely.app.data.ScheduleReconciler
@@ -18,4 +19,7 @@ class AppContainer(
     val scheduleSync: ScheduleSync = ScheduleSync(scheduleReconciler)
 
     val itemRepository: ItemRepository = ItemRepository(database, timeProvider, scheduleReconciler)
+
+    /** Saved dose occurrences for Today (step 4); the dose commands join it in step 5. */
+    val doseRepository: DoseRepository = DoseRepository(database)
 }

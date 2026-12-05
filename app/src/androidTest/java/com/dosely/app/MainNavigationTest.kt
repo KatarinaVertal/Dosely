@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -29,10 +30,16 @@ class MainNavigationTest {
         composeRule.onNodeWithTag(selected.screenTestTag).assertIsDisplayed()
     }
 
+    /** Today reads Room asynchronously; wait for the empty state from WIREFRAMES.md (fresh app data). */
+    private fun waitForTodayEmptyState() {
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText("No scheduled doses").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("No scheduled doses").assertIsDisplayed()
+    }
+
     @Test
     fun appLaunchesIntoToday() {
         assertOnlyTabSelected(TopLevelDestination.TODAY)
-        composeRule.onNodeWithText("No scheduled doses").assertIsDisplayed()
+        waitForTodayEmptyState()
     }
 
     @Test
@@ -47,11 +54,12 @@ class MainNavigationTest {
 
         composeRule.onNodeWithTag(TopLevelDestination.TODAY.tabTestTag).performClick()
         assertOnlyTabSelected(TopLevelDestination.TODAY)
-        composeRule.onNodeWithText("No scheduled doses").assertIsDisplayed()
+        waitForTodayEmptyState()
     }
 
     @Test
     fun goToMyItemsFromEmptyTodayOpensMyItems() {
+        waitForTodayEmptyState()
         composeRule.onNodeWithText("Go to My Items").performClick()
         assertOnlyTabSelected(TopLevelDestination.MY_ITEMS)
     }

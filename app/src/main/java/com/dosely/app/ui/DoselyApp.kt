@@ -45,7 +45,8 @@ import com.dosely.app.ui.navigation.FormSection
 import com.dosely.app.ui.navigation.ItemRoutes
 import com.dosely.app.ui.navigation.TopLevelDestination
 import com.dosely.app.ui.refills.RefillsScreen
-import com.dosely.app.ui.today.TodayScreen
+import com.dosely.app.ui.today.TodayRoute
+import com.dosely.app.ui.today.TodayViewModel
 
 const val SCHEDULE_SYNC_ERROR = "Couldn't update your dose schedule. Your saved items are unchanged."
 const val SCHEDULE_SYNC_RETRY = "Retry"
@@ -106,7 +107,10 @@ fun DoselyApp(
                 .consumeWindowInsets(innerPadding),
         ) {
             composable(TopLevelDestination.TODAY.route) {
-                TodayScreen(onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) })
+                TodayRoute(
+                    viewModel = viewModel(factory = TodayViewModel.factory(container)),
+                    onGoToMyItems = { navigateToTab(TopLevelDestination.MY_ITEMS) },
+                )
             }
             composable(TopLevelDestination.MY_ITEMS.route) {
                 MyItemsRoute(

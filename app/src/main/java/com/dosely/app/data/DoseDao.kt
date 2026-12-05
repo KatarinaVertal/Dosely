@@ -1,10 +1,30 @@
 package com.dosely.app.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
-/** Occurrence and reminder-plan access for schedule reconciliation (DESIGN.md section 4.4). */
+/** One dose joined with the item facts the Today projection needs. */
+data class TodayOccurrenceRow(
+    @ColumnInfo(name = "dose_id") val doseId: Long,
+    @ColumnInfo(name = "item_id") val itemId: Long,
+    @ColumnInfo(name = "item_name") val itemName: String,
+    @ColumnInfo(name = "original_date") val originalDate: String,
+    @ColumnInfo(name = "minute_of_day") val minuteOfDay: Int,
+    @ColumnInfo(name = "scheduled_at") val scheduledAt: Long,
+    @ColumnInfo(name = "status") val status: DoseStatus,
+    @ColumnInfo(name = "responded_at") val respondedAt: Long?,
+    @ColumnInfo(name = "response_local_date") val responseLocalDate: String?,
+    @ColumnInfo(name = "response_revision") val responseRevision: Long,
+    @ColumnInfo(name = "reminders_enabled") val remindersEnabled: Boolean,
+    @ColumnInfo(name = "supply_tracking_enabled") val supplyTrackingEnabled: Boolean,
+    @ColumnInfo(name = "remaining_count") val remainingCount: Int?,
+    @ColumnInfo(name = "has_schedule") val hasSchedule: Boolean,
+)
+
+/** Occurrence and reminder-plan access for schedule reconciliation (DESIGN.md section 4.4) and the Today stream. */
 @Dao
 interface DoseDao {
 
@@ -35,6 +55,23 @@ interface DoseDao {
             "AND minute_of_day IN (:minutes)",
     )
     suspend fun deleteFuturePending(itemId: Long, minutes: List<Int>, now: Long): Int
+
+    /**
+     * Streams the occurrences Today can show (DESIGN.md section 4.4): every dose from [fromDate] on, plus every
+     * answered dose recorded since [respondedSince], each with its item's name, reminder, schedule and stock facts.
+     * Re-emits on any change to doses, items or daily times, so a deleted item's rows disappear (AC 1.4.1).
+     */
+    @Query(
+        "SELECT d.id AS dose_id, d.item_id AS item_id, i.name AS item_name, d.original_date AS original_date, " +
+            "d.minute_of_day AS minute_of_day, d.scheduled_at AS scheduled_at, d.status AS status, " +
+            "d.responded_at AS responded_at, d.response_local_date AS response_local_date, " +
+            "d.response_revision AS response_revision, i.reminders_enabled AS reminders_enabled, " +
+            "i.supply_tracking_enabled AS supply_tracking_enabled, i.remaining_count AS remaining_count, " +
+            "EXISTS (SELECT 1 FROM daily_dose_times t WHERE t.item_id = d.item_id) AS has_schedule " +
+            "FROM doses d JOIN items i ON i.id = d.item_id " +
+            "WHERE d.original_date >= :fromDate OR (d.responded_at IS NOT NULL AND d.responded_at >= :respondedSince)",
+    )
+    fun observeTodayOccurrences(fromDate: String, respondedSince: Long): Flow<List<TodayOccurrenceRow>>
 
     @Query("SELECT * FROM dose_reminders WHERE dose_id = :doseId")
     suspend fun getReminder(doseId: Long): DoseReminderEntity?
