@@ -1,5 +1,6 @@
 package com.dosely.app.ui.today
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,12 +9,15 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.dosely.app.AppContainer
 import com.dosely.app.data.DoseRepository
 import com.dosely.app.data.ScheduleSync
+import com.dosely.app.domain.DoseAction
 import com.dosely.app.domain.DosePlanner
 import com.dosely.app.domain.SavedOccurrence
 import com.dosely.app.domain.TimeProvider
 import com.dosely.app.domain.TodayProjection
 import com.dosely.app.domain.TodayProjector
 import com.dosely.app.domain.TodayQueryWindow
+import com.dosely.app.domain.TodayRow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +85,25 @@ class TodayViewModel(
     /** Re-reads the clock and zone and re-runs the query (resume, ACTION_TIME_CHANGED, ACTION_TIMEZONE_CHANGED). */
     fun refresh() = refreshRequests.update { it + 1 }
 
+    /**
+     * Sends a card action to the shared dose command (DESIGN.md section 6) with the response revision the card was
+     * projected from. The command re-validates eligibility with the clock read at execution; a stale or no longer
+     * eligible request writes nothing. A committed change re-emits from Room, so the row (or its removal, after an
+     * Undo that ends its visibility) shows immediately.
+     */
+    fun onAction(row: TodayRow, action: DoseAction) {
+        viewModelScope.launch {
+            try {
+                doses.perform(row.doseId, action, row.responseRevision)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The transaction rolled back; the saved dose and stock are unchanged and the row stays as it was.
+                Log.w(TAG, "Dose action $action failed for dose ${row.doseId}", e)
+            }
+        }
+    }
+
     private fun project(occurrences: List<SavedOccurrence>, selected: LocalDate?): TodayProjection {
         val projection = TodayProjector.project(occurrences, timeProvider.now(), timeProvider.zone(), selected)
         val previous = lastProjectedToday
@@ -102,6 +125,8 @@ class TodayViewModel(
     }.distinctUntilChanged()
 
     companion object {
+        private const val TAG = "TodayViewModel"
+
         fun factory(container: AppContainer): ViewModelProvider.Factory = viewModelFactory {
             initializer { TodayViewModel(container.doseRepository, container.timeProvider, container.scheduleSync) }
         }

@@ -39,6 +39,13 @@ interface ItemDao {
     @Update
     suspend fun updateItem(item: ItemEntity): Int
 
+    /**
+     * Dose-response stock effect (Taken deduction, Undo restoration; DESIGN.md sections 6 and 7). Changes only the
+     * count: the manual count revision stays, because this is not a manual update.
+     */
+    @Query("UPDATE items SET remaining_count = :count WHERE id = :id")
+    suspend fun updateRemainingCount(id: Long, count: Int): Int
+
     @Query("DELETE FROM items WHERE id = :id")
     suspend fun deleteItem(id: Long): Int
 

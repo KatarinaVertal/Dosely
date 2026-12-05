@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 /** One dose joined with the item facts the Today projection needs. */
@@ -88,6 +89,27 @@ interface DoseDao {
             "plan_revision = plan_revision + 1 WHERE dose_id = :doseId",
     )
     suspend fun rescheduleReminder(doseId: Long, dueAt: Long)
+
+    /** Writes a dose response or its Undo (DESIGN.md section 6); runs inside the dose command transaction. */
+    @Update
+    suspend fun updateDose(dose: DoseEntity): Int
+
+    /**
+     * Taken / Skip: cancels the dose's plan (pending or already processed) and advances its revision, so an older
+     * notification action carrying the previous revision is stale. A plan that is already cancelled is unchanged.
+     */
+    @Query(
+        "UPDATE dose_reminders SET state = 'CANCELLED', plan_revision = plan_revision + 1 " +
+            "WHERE dose_id = :doseId AND state != 'CANCELLED'",
+    )
+    suspend fun cancelReminder(doseId: Long): Int
+
+    /** Remind later: replaces the dose's plan with a SNOOZED plan due at [dueAt], advancing its revision. */
+    @Query(
+        "UPDATE dose_reminders SET kind = 'SNOOZED', state = 'PENDING', due_at = :dueAt, " +
+            "plan_revision = plan_revision + 1 WHERE dose_id = :doseId",
+    )
+    suspend fun snoozeReminder(doseId: Long, dueAt: Long): Int
 
     /** Cancels every pending scheduled and snoozed plan of the item, advancing each revision. */
     @Query(

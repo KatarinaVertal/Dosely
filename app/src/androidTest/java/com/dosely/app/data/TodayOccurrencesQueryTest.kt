@@ -43,7 +43,7 @@ class TodayOccurrencesQueryTest {
         db = Room.inMemoryDatabaseBuilder(context, DoselyDatabase::class.java).build()
         clock = FakeTimeProvider(local("2026-12-03T05:00"), zone)
         items = ItemRepository(db, clock)
-        doses = DoseRepository(db)
+        doses = DoseRepository(db, clock)
     }
 
     @After

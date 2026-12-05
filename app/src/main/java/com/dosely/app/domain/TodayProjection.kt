@@ -36,7 +36,7 @@ enum class DoseDisplayStatus(val label: String) {
     MISSED("Missed"),
 }
 
-/** Dose actions in card order (DESIGN.md section 6). The commands themselves belong to step 5. */
+/** Dose actions in card order (DESIGN.md section 6). The shared commands live in the data layer (DoseRepository). */
 enum class DoseAction(val label: String) {
     TAKEN("Taken"),
     SKIP("Skip"),
@@ -55,7 +55,7 @@ data class TodayRow(
     val status: DoseDisplayStatus,
     val outOfStock: Boolean,
     val actions: List<DoseAction>,
-    /** The response revision a step 5 command must send as its expected revision. */
+    /** The response revision a dose command must send as its expected revision. */
     val responseRevision: Long,
     /** End of the Undo window while Undo is available, otherwise null. */
     val undoUntil: Instant?,
@@ -94,7 +94,7 @@ data class TodayQueryWindow(val fromDate: LocalDate, val respondedSince: Instant
 object TodayProjector {
 
     /** Undo window: `now < responded_at + 900000` (DESIGN.md section 4.3). */
-    const val UNDO_WINDOW_MS = 900_000L
+    const val UNDO_WINDOW_MS = DoseRules.UNDO_WINDOW_MS
 
     fun stripDates(today: LocalDate): List<LocalDate> =
         (0L..DosePlanner.PREVIEW_DAYS.toLong()).map { today.plusDays(it) }
@@ -112,9 +112,12 @@ object TodayProjector {
         )
     }
 
-    fun undoAvailable(o: SavedOccurrence, now: Instant): Boolean =
-        o.status != RecordedDoseStatus.PENDING && o.respondedAt != null &&
-            now.toEpochMilli() < o.respondedAt.toEpochMilli() + UNDO_WINDOW_MS
+    /**
+     * Undo available (DESIGN.md section 4.3): a recorded response inside its 15-minute window whose original date is
+     * not after [today]. A dose that a zone change moved to a future day has no Undo (DESIGN.md section 4.4).
+     */
+    fun undoAvailable(o: SavedOccurrence, now: Instant, today: LocalDate): Boolean =
+        DoseRules.canUndo(o.status, o.respondedAt, o.originalDate, now, today)
 
     /** Overdue: a Pending dose whose scheduled instant has passed (at or after it, as in [DosePlanner.isElapsed]). */
     fun isOverdue(o: SavedOccurrence, now: Instant): Boolean =
@@ -133,7 +136,7 @@ object TodayProjector {
      */
     fun isYesterdayRow(o: SavedOccurrence, today: LocalDate, now: Instant): Boolean {
         if (!o.originalDate.isBefore(today)) return false
-        if (undoAvailable(o, now)) return true
+        if (undoAvailable(o, now, today)) return true
         if (o.originalDate != today.minusDays(1)) return false
         return when (o.status) {
             RecordedDoseStatus.PENDING -> true
@@ -144,15 +147,18 @@ object TodayProjector {
     /** Valid actions of a row in the current-day view or the Yesterday section (DESIGN.md section 6). */
     fun actionsFor(o: SavedOccurrence, today: LocalDate, now: Instant): List<DoseAction> = when (o.status) {
         RecordedDoseStatus.PENDING -> buildList {
-            add(DoseAction.TAKEN)
-            add(DoseAction.SKIP)
+            // Taken and Skip: a Pending dose of today or yesterday (the only Pending rows Today shows).
+            if (DoseRules.canRespond(o.status, o.originalDate, today)) {
+                add(DoseAction.TAKEN)
+                add(DoseAction.SKIP)
+            }
             // Remind later: current local date, at or after the scheduled instant, schedule exists, reminders on.
-            if (o.originalDate == today && isOverdue(o, now) && o.itemHasSchedule && o.itemRemindersEnabled) {
+            if (DoseRules.canSnooze(o.status, o.originalDate, o.scheduledAt, o.itemHasSchedule, o.itemRemindersEnabled, now, today)) {
                 add(DoseAction.REMIND_LATER)
             }
         }
         RecordedDoseStatus.TAKEN, RecordedDoseStatus.MISSED ->
-            if (undoAvailable(o, now)) listOf(DoseAction.UNDO) else emptyList()
+            if (undoAvailable(o, now, today)) listOf(DoseAction.UNDO) else emptyList()
     }
 
     /**
@@ -175,14 +181,14 @@ object TodayProjector {
         val previewOccurrences = occurrences.filter { it.originalDate.isAfter(today) && it.originalDate in dates }
 
         val rows = if (preview) {
-            occurrences.filter { it.originalDate == selected }.sortedWith(dayOrder).map { it.toRow(now, emptyList()) }
+            occurrences.filter { it.originalDate == selected }.sortedWith(dayOrder).map { it.toRow(now, today, emptyList()) }
         } else {
-            todayOccurrences.sortedWith(dayOrder).map { it.toRow(now, actionsFor(it, today, now)) }
+            todayOccurrences.sortedWith(dayOrder).map { it.toRow(now, today, actionsFor(it, today, now)) }
         }
         val yesterdayRows = if (preview) {
             emptyList()
         } else {
-            yesterdayOccurrences.sortedWith(carriedOrder).map { it.toRow(now, actionsFor(it, today, now)) }
+            yesterdayOccurrences.sortedWith(carriedOrder).map { it.toRow(now, today, actionsFor(it, today, now)) }
         }
 
         // Next change of a visible row: Pending -> Overdue, an Undo window ending, or local midnight.
@@ -191,7 +197,7 @@ object TodayProjector {
         val deadlines = (todayOccurrences + yesterdayOccurrences).flatMap { o ->
             listOfNotNull(
                 o.scheduledAt.takeIf { o.status == RecordedDoseStatus.PENDING && it.toEpochMilli() > nowMs },
-                o.respondedAt?.plusMillis(UNDO_WINDOW_MS)?.takeIf { undoAvailable(o, now) },
+                o.respondedAt?.plusMillis(UNDO_WINDOW_MS)?.takeIf { undoAvailable(o, now, today) },
             )
         }
         val next = (deadlines + midnight).filter { it.toEpochMilli() > nowMs }.minOrNull() ?: midnight
@@ -221,7 +227,7 @@ object TodayProjector {
     private val carriedOrder: Comparator<SavedOccurrence> =
         compareBy<SavedOccurrence> { it.originalDate }.then(dayOrder)
 
-    private fun SavedOccurrence.toRow(now: Instant, actions: List<DoseAction>) = TodayRow(
+    private fun SavedOccurrence.toRow(now: Instant, today: LocalDate, actions: List<DoseAction>) = TodayRow(
         doseId = doseId,
         itemId = itemId,
         itemName = itemName,
@@ -236,6 +242,6 @@ object TodayProjector {
         outOfStock = isOutOfStock(this),
         actions = actions,
         responseRevision = responseRevision,
-        undoUntil = respondedAt?.plusMillis(UNDO_WINDOW_MS)?.takeIf { undoAvailable(this, now) },
+        undoUntil = respondedAt?.plusMillis(UNDO_WINDOW_MS)?.takeIf { undoAvailable(this, now, today) },
     )
 }

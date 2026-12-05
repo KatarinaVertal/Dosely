@@ -91,8 +91,7 @@ fun TodayRoute(
         onSelectToday = viewModel::onSelectToday,
         onSelectDate = viewModel::onSelectDate,
         onGoToMyItems = onGoToMyItems,
-        // Dose commands are wired in step 5; until then valid actions render as disabled buttons.
-        onAction = null,
+        onAction = viewModel::onAction,
         modifier = modifier,
     )
 }
@@ -118,8 +117,8 @@ private fun TimeChangeEffect(onChange: () -> Unit) {
 
 /**
  * Today tab (WIREFRAMES.md, Today): header with the selected date, the date strip (Today plus five preview dates),
- * chronological dose cards and the Yesterday section. A preview date is read-only. [onAction] null renders each
- * row's valid actions disabled; step 5 passes the dose command handler.
+ * chronological dose cards and the Yesterday section. A preview date is read-only. [onAction] receives each card
+ * action for the shared dose command; null renders the valid actions disabled.
  */
 @Composable
 fun TodayScreen(

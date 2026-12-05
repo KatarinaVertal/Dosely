@@ -20,6 +20,6 @@ class AppContainer(
 
     val itemRepository: ItemRepository = ItemRepository(database, timeProvider, scheduleReconciler)
 
-    /** Saved dose occurrences for Today (step 4); the dose commands join it in step 5. */
-    val doseRepository: DoseRepository = DoseRepository(database)
+    /** Saved dose occurrences for Today and the shared dose commands (DESIGN.md sections 5 and 6). */
+    val doseRepository: DoseRepository = DoseRepository(database, timeProvider)
 }

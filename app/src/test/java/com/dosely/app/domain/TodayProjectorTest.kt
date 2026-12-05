@@ -318,6 +318,39 @@ class TodayProjectorTest {
         assertEquals(at("2026-12-04T10:15"), p.nextRefreshAt)
     }
 
+    @Test
+    fun aWestwardZoneChangeThatMovesAnAnsweredDoseToTomorrowEndsItsUndo() {
+        // 00:15 on 12-05 in Bratislava, answered at 00:20. At 00:30 London is still 23:30 on 12-04.
+        val o = dose("2026-12-05", "00:15", status = RecordedDoseStatus.TAKEN, respondedAt = "2026-12-05T00:20")
+        val now = at("2026-12-05T00:30")
+        val london = ZoneId.of("Europe/London")
+
+        val before = TodayProjector.project(listOf(o), now, zone, null)
+        assertEquals(listOf(DoseAction.UNDO), before.row(o).actions)
+
+        val today = TodayProjector.project(listOf(o), now, london, null)
+        assertEquals(date("2026-12-04"), today.today)
+        assertTrue(today.rows.isEmpty() && today.yesterdayRows.isEmpty()) // gone from the main view, no extra section
+        assertFalse(TodayProjector.undoAvailable(o, now, today.today))
+        assertEquals(LocalDateTime.parse("2026-12-05T00:00").atZone(london).toInstant(), today.nextRefreshAt)
+
+        val preview = TodayProjector.project(listOf(o), now, london, date("2026-12-05"))
+        val row = preview.rows.single()
+        assertEquals(DoseDisplayStatus.TAKEN, row.status)
+        assertTrue(row.actions.isEmpty())
+        assertNull(row.undoUntil)
+    }
+
+    @Test
+    fun anUndonePreviousDayDoseIsOverdueUnderYesterdayWithTakenAndSkip() {
+        // Yesterday exception: Undo after midnight of a dose answered before midnight returns it to Pending.
+        val undone = dose("2026-12-04", "20:00")
+        val p = project(listOf(undone), now = "2026-12-05T00:05")
+        assertEquals(listOf(undone.doseId), p.yesterdayRows.map { it.doseId })
+        assertEquals(DoseDisplayStatus.OVERDUE, p.row(undone).status)
+        assertEquals(listOf(DoseAction.TAKEN, DoseAction.SKIP), p.row(undone).actions)
+    }
+
     // ---- AC 3.1.5: Out of stock --------------------------------------------------------------------------------
 
     @Test

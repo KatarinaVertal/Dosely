@@ -4,7 +4,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
@@ -172,7 +172,7 @@ class TodayUiTest {
         DoseAction.entries.forEach { action ->
             val tag = TodayTags.action(doseId, action)
             if (action in expected) {
-                composeRule.onNodeWithTag(tag).assertIsDisplayed().assertIsNotEnabled() // wired in step 5
+                composeRule.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled()
             } else {
                 assertTrue("$action must not be offered for dose $doseId", !exists(tag))
             }
