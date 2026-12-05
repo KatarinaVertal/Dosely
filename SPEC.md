@@ -48,7 +48,7 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 - **AC 1.1.1** — Saving an item with a name and one category adds it to **My Items**. The user can save it without notes or a schedule.
 - **AC 1.1.2** — Notes are saved and displayed as free text and have no effect on dose scheduling or supply calculations.
 - **AC 1.1.3** — The item name is required and cannot be empty or contain only whitespace. The same validation applies when adding or editing an item.
-- **AC 1.1.4** — Multiple items may have the same name. Each item is stored and managed independently.
+- **AC 1.1.4** — Multiple items may have the same name. Each item is stored and managed independently. When the user selects **Save item** in **Add Item**, the app checks whether an item with the same name already exists. The comparison ignores letter case and leading and trailing whitespace. If a match exists, the app shows the dialog "You already have an item named ‘{name}’. Add another one?" with **Cancel** and **Add anyway**. **Cancel** closes the dialog and keeps the form with its entered values. **Add anyway** saves a new, separate item. A name without a match is saved immediately, without the dialog.
 - **AC 1.2.1** — The **All** filter shows every item, including items without a schedule and items with reminders off. Each category filter shows only items in that category.
 - **AC 1.2.2** — Opening an item shows its name, category, notes, schedule, reminder setting, and remaining supply when tracking is enabled.
 - **AC 1.2.3** — The user can search for items by name in **My Items**. Search is case-insensitive, supports partial matches, and updates the results as the user types.
@@ -146,6 +146,7 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 | How is supply measured? | The user manually enters a count of remaining doses per item. Taken deducts one when possible, with a minimum count of zero. |
 | When does a low stock notification fire? | It fires when a tracked item with a schedule first qualifies as Low stock. A lower count, a new schedule, or a threshold change can trigger that transition. |
 | What happens at zero stock? | A scheduled item shows Out of stock and keeps its schedule and enabled reminders. Taken can still be recorded at zero. Reaching zero sends a stock notification only if it is a new transition into Low stock. |
+| What happens when a new item has the same name as an existing one? | **Add Item** asks for confirmation before saving. The name check ignores letter case and leading and trailing whitespace. **Add anyway** creates a separate item, and **Cancel** returns to the filled form. Editing an existing item does not show the dialog. |
 | Can an item be saved without supply data? | Yes. Supply tracking is off by default and independent of dose reminders. Disabling it preserves the last saved values for review when re-enabled. |
 | Are doses created retroactively when a schedule is first saved? | No. Only doses whose scheduled time has not passed are created. |
 | What happens when a schedule is edited or removed? | Already elapsed doses and recorded Taken or Missed doses are preserved under the Today, Yesterday, and Undo rules. Removed future pending doses and their reminders are cancelled. New doses are not created retroactively. |

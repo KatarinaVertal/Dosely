@@ -86,6 +86,9 @@ object ItemFormTags {
     const val CANCEL = "item_form_cancel"
     const val TIME_DIALOG = "item_form_time_dialog"
     const val TIME_CONFIRM = "item_form_time_confirm"
+    const val DUPLICATE_DIALOG = "item_form_duplicate_dialog"
+    const val DUPLICATE_CANCEL = "item_form_duplicate_cancel"
+    const val DUPLICATE_ADD_ANYWAY = "item_form_duplicate_add_anyway"
     fun category(category: ItemCategory) = "item_form_category_${category.name}"
     fun section(section: FormSection) = "item_form_section_${section.name}"
     fun timeRow(index: Int) = "item_form_time_$index"
@@ -114,6 +117,8 @@ fun ItemFormRoute(
         onTrackingChange = viewModel::onTrackingChange,
         onRemainingCountChange = viewModel::onRemainingCountChange,
         onThresholdChange = viewModel::onThresholdChange,
+        onConfirmDuplicateName = viewModel::onConfirmDuplicateName,
+        onDismissDuplicateName = viewModel::onDismissDuplicateName,
     )
 }
 
@@ -133,7 +138,12 @@ fun ItemFormScreen(
     onTrackingChange: (Boolean) -> Unit,
     onRemainingCountChange: (String) -> Unit,
     onThresholdChange: (String) -> Unit,
+    onConfirmDuplicateName: () -> Unit = {},
+    onDismissDuplicateName: () -> Unit = {},
 ) {
+    state.duplicateNamePrompt?.let { name ->
+        DuplicateNameDialog(name = name, onAddAnyway = onConfirmDuplicateName, onCancel = onDismissDuplicateName)
+    }
     Scaffold(
         topBar = { ChildTopBar(title = if (state.isEdit) "Edit Item" else "Add Item", onBack = onClose) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -196,6 +206,28 @@ fun ItemFormScreen(
         }
     }
 }
+
+/** WIREFRAMES.md "Duplicate name dialog (Add Item)". Cancel keeps the filled form; Add anyway saves a separate item. */
+@Composable
+private fun DuplicateNameDialog(name: String, onAddAnyway: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        text = { Text(duplicateNameMessage(name)) },
+        confirmButton = {
+            TextButton(onClick = onAddAnyway, modifier = Modifier.testTag(ItemFormTags.DUPLICATE_ADD_ANYWAY)) {
+                Text("Add anyway")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, modifier = Modifier.testTag(ItemFormTags.DUPLICATE_CANCEL)) {
+                Text("Cancel")
+            }
+        },
+        modifier = Modifier.testTag(ItemFormTags.DUPLICATE_DIALOG),
+    )
+}
+
+fun duplicateNameMessage(name: String): String = "You already have an item named ‘$name’. Add another one?"
 
 @Composable
 private fun FormSectionCard(

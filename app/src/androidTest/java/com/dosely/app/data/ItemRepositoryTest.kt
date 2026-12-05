@@ -119,6 +119,56 @@ class ItemRepositoryTest {
         assertEquals(listOf(second), repository.observeItems().first().map { it.id })
     }
 
+    // AC 1.1.4: with requireUniqueName, a match ignoring case and surrounding whitespace saves nothing.
+    @Test
+    fun requireUniqueNameReportsAMatchIgnoringCaseAndWhitespaceAndSavesNothing() = runBlocking {
+        val existing = create(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION))
+        for (typed in listOf("Aspirin", "aspirin", "  ASPIRIN ", "\taSpIrIn\n")) {
+            val result = repository.createItem(ItemForm(name = typed, category = ItemCategory.OTHER), requireUniqueName = true)
+            assertEquals(ItemSaveResult.DuplicateName(typed.trim()), result)
+        }
+        assertEquals(listOf(existing), repository.observeItems().first().map { it.id })
+        assertEquals(1L, count("SELECT COUNT(*) FROM items"))
+    }
+
+    // AC 1.1.4: confirming ("Add anyway") creates a new, separate item.
+    @Test
+    fun createWithoutTheUniqueCheckAfterConfirmationAddsASeparateItem() = runBlocking {
+        val existing = create(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION, notes = "Original"))
+        val form = ItemForm(name = " aspirin ", category = ItemCategory.SUPPLEMENT, notes = "Second")
+        assertTrue(repository.createItem(form, requireUniqueName = true) is ItemSaveResult.DuplicateName)
+
+        val added = (repository.createItem(form, requireUniqueName = false) as ItemSaveResult.Saved).id
+        assertNotEquals(existing, added)
+        assertEquals("aspirin", item(added).name)
+        assertEquals(ItemCategory.SUPPLEMENT, item(added).category)
+        assertEquals("Second", item(added).notes)
+        assertEquals("Aspirin", item(existing).name)
+        assertEquals("Original", item(existing).notes)
+    }
+
+    // AC 1.1.4: names that are only similar are unique and save immediately.
+    @Test
+    fun requireUniqueNameSavesANameWithoutAMatch() = runBlocking {
+        create(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION))
+        for (typed in listOf("Aspirin Plus", "Aspiri", "As pirin")) {
+            val result = repository.createItem(ItemForm(name = typed, category = ItemCategory.MEDICATION), requireUniqueName = true)
+            assertTrue("$typed should save", result is ItemSaveResult.Saved)
+        }
+        // An empty cabinet has nothing to match.
+        exec("DELETE FROM items")
+        assertTrue(repository.createItem(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION), requireUniqueName = true) is ItemSaveResult.Saved)
+    }
+
+    // Field validation still comes first: a blank name is Invalid, not DuplicateName.
+    @Test
+    fun requireUniqueNameStillValidatesFirst() = runBlocking {
+        create(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION))
+        val result = repository.createItem(ItemForm(name = "aspirin", category = null), requireUniqueName = true)
+        assertTrue(result is ItemSaveResult.Invalid)
+        assertEquals(1L, count("SELECT COUNT(*) FROM items"))
+    }
+
     // AC 1.3.1
     @Test
     fun editUpdatesFieldsAndClearsNotes() = runBlocking {

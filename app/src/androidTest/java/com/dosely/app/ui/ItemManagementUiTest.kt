@@ -545,6 +545,9 @@ class ItemManagementUiTest {
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.MEDICATION)).performClick()
         composeRule.onNodeWithTag(ItemFormTags.NOTES).performTextInput("Spare box")
         save()
+        // A same-named item asks for confirmation first (AC 1.1.4); Add anyway keeps the items independent.
+        waitForTag(ItemFormTags.DUPLICATE_DIALOG)
+        composeRule.onNodeWithTag(ItemFormTags.DUPLICATE_ADD_ANYWAY).performClick()
 
         composeRule.waitUntil(5_000) { allItems().size == 2 }
         val second = allItems().single { it.id != first }.id
@@ -559,6 +562,108 @@ class ItemManagementUiTest {
         assertEquals(ItemCategory.MEDICATION, saved(first)!!.category)
         assertNull(saved(first)!!.notes)
         assertEquals("Spare box", saved(second)!!.notes)
+    }
+
+    private fun startAddingDuplicateOfAspirin(typedName: String): Long {
+        val existing = seed(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION, notes = "Original"))
+        launch()
+        openMyItems()
+        waitForTag(rowTag(existing))
+        composeRule.onNodeWithTag(MyItemsTags.ADD_ITEM).performClick()
+        composeRule.onNodeWithTag(ItemFormTags.NAME).performTextInput(typedName)
+        composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.SUPPLEMENT)).performClick()
+        composeRule.onNodeWithTag(ItemFormTags.NOTES).performTextInput("Second box")
+        save()
+        return existing
+    }
+
+    // AC 1.1.4: a duplicate name (ignoring case and surrounding whitespace) asks first; Cancel keeps the filled form.
+    @Test
+    fun duplicateNameDialogCancelKeepsTheFilledForm() {
+        val existing = startAddingDuplicateOfAspirin("  aSPIRIN  ")
+
+        waitForTag(ItemFormTags.DUPLICATE_DIALOG)
+        composeRule.onNodeWithText("You already have an item named ‘aSPIRIN’. Add another one?").assertIsDisplayed()
+        composeRule.onNodeWithTag(ItemFormTags.DUPLICATE_ADD_ANYWAY).assertTextContains("Add anyway")
+        composeRule.onNodeWithTag(ItemFormTags.DUPLICATE_CANCEL).assertTextContains("Cancel").performClick()
+
+        waitForNoTag(ItemFormTags.DUPLICATE_DIALOG)
+        composeRule.onNodeWithTag(ItemFormTags.SCREEN).assertIsDisplayed()
+        composeRule.onNodeWithText("Add Item").assertIsDisplayed()
+        composeRule.onNodeWithTag(ItemFormTags.NAME).assert(hasText("  aSPIRIN  "))
+        composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.SUPPLEMENT)).assertIsSelected()
+        composeRule.onNodeWithTag(ItemFormTags.NOTES).assert(hasText("Second box"))
+        // Nothing was saved and the existing item is untouched.
+        assertEquals(listOf(existing), allItems().map { it.id })
+        assertEquals("Original", saved(existing)!!.notes)
+
+        // Saving again asks again; the dialog is not a one-time warning.
+        save()
+        waitForTag(ItemFormTags.DUPLICATE_DIALOG)
+        assertEquals(1, allItems().size)
+    }
+
+    // AC 1.1.4: Add anyway saves a new, separate item.
+    @Test
+    fun duplicateNameDialogAddAnywaySavesASeparateItem() {
+        val existing = startAddingDuplicateOfAspirin(" aspirin ")
+
+        waitForTag(ItemFormTags.DUPLICATE_DIALOG)
+        composeRule.onNodeWithText("You already have an item named ‘aspirin’. Add another one?").assertIsDisplayed()
+        composeRule.onNodeWithTag(ItemFormTags.DUPLICATE_ADD_ANYWAY).performClick()
+
+        waitForFormClosed()
+        composeRule.waitUntil(5_000) { allItems().size == 2 }
+        val added = allItems().single { it.id != existing }
+        assertEquals("aspirin", added.name)
+        assertEquals(ItemCategory.SUPPLEMENT, added.category)
+        assertEquals("Second box", added.notes)
+        val original = saved(existing)!!
+        assertEquals("Aspirin", original.name)
+        assertEquals(ItemCategory.MEDICATION, original.category)
+        assertEquals("Original", original.notes)
+        waitForTag(rowTag(added.id))
+        composeRule.onNodeWithTag(rowTag(existing)).assertIsDisplayed()
+        composeRule.onNodeWithTag(TopLevelDestination.MY_ITEMS.screenTestTag).assertIsDisplayed()
+    }
+
+    // AC 1.1.4: a name without a match (a different name that merely contains an existing one) saves immediately.
+    @Test
+    fun uniqueNameSavesImmediatelyWithoutTheDialog() {
+        val existing = seed(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION))
+        launch()
+        openMyItems()
+        waitForTag(rowTag(existing))
+        composeRule.onNodeWithTag(MyItemsTags.ADD_ITEM).performClick()
+        composeRule.onNodeWithTag(ItemFormTags.NAME).performTextInput("Aspirin Plus")
+        composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.MEDICATION)).performClick()
+        save()
+
+        waitForFormClosed()
+        composeRule.onAllNodesWithTag(ItemFormTags.DUPLICATE_DIALOG).assertCountEquals(0)
+        composeRule.waitUntil(5_000) { allItems().size == 2 }
+        val added = allItems().single { it.id != existing }
+        assertEquals("Aspirin Plus", added.name)
+        waitForTag(rowTag(added.id))
+    }
+
+    // Editing an item to a name another item already has never shows the dialog (Add Item only).
+    @Test
+    fun editingToAnExistingNameSavesWithoutTheDialog() {
+        seed(ItemForm(name = "Aspirin", category = ItemCategory.MEDICATION))
+        val other = seed(ItemForm(name = "Ibuprofen", category = ItemCategory.MEDICATION))
+        launch()
+        openMyItems()
+        waitForTag(rowTag(other))
+        composeRule.onNodeWithTag(rowTag(other)).performClick()
+        composeRule.onNodeWithTag(ItemDetailsTags.EDIT_ITEM).performScrollTo().performClick()
+        composeRule.onNodeWithTag(ItemFormTags.NAME).performTextReplacement("ASPIRIN")
+        save()
+
+        waitForFormClosed()
+        composeRule.onAllNodesWithTag(ItemFormTags.DUPLICATE_DIALOG).assertCountEquals(0)
+        composeRule.waitUntil(5_000) { saved(other)!!.name == "ASPIRIN" }
+        assertEquals(2, allItems().size)
     }
 
     // AC 1.4.1

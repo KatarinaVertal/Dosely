@@ -87,6 +87,17 @@ Both modes use the same form. On Add, the optional Daily schedule and Supply tra
 | Daily schedule | Collapsed. The draft starts without dose times. | Prefill the saved times and reminder setting. Open this section when entered through **Add schedule** or **Edit schedule**. |
 | Supply tracking | Collapsed. Tracking starts off. | Prefill the tracking toggle and saved values. Reveal the preserved count and threshold when the user turns tracking back on. Open this section when entered through **Edit supply**. |
 
+### Duplicate name dialog (Add Item)
+
+Shown after **Save item** when the form is otherwise valid and an existing item has the same name. The comparison ignores letter case and leading and trailing whitespace. Edit Item never shows this dialog.
+
+| Area | Layout |
+|---|---|
+| Message | You already have an item named ‘{name}’. Add another one? (`{name}` is the entered name without leading and trailing whitespace.) |
+| Actions | **Cancel** and **Add anyway** |
+
+**Cancel** closes the dialog and keeps the Add Item form with all entered values. **Add anyway** saves a new, separate item and returns to **My Items**. A name with no match saves immediately without the dialog.
+
 ## Refills
 
 | Area | Layout |

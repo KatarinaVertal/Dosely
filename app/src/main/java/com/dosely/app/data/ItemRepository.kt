@@ -15,7 +15,13 @@ sealed interface ItemSaveResult {
     data class Saved(val id: Long) : ItemSaveResult
     data class Invalid(val errors: ItemFormErrors) : ItemSaveResult
     data object NotFound : ItemSaveResult
+
+    /** Nothing was saved: an existing item already has this [name] (trimmed) and the caller asked to confirm first. */
+    data class DuplicateName(val name: String) : ItemSaveResult
 }
+
+/** Item names match when they are equal ignoring letter case and leading and trailing whitespace (AC 1.1.4). */
+fun sameItemName(a: String, b: String): Boolean = a.trim().equals(b.trim(), ignoreCase = true)
 
 /**
  * Application-scoped item commands and queries (DESIGN.md section 5, "Item commands"). Every write
@@ -34,11 +40,19 @@ class ItemRepository(
     fun observeItem(id: Long): Flow<Item?> =
         dao.observeItemWithTimes(id).map { it?.toDomain() }
 
-    /** Creates an item from form data. Returns the new ID or the field errors. */
-    suspend fun createItem(form: ItemForm): ItemSaveResult = database.withTransaction {
+    /**
+     * Creates an item from form data. Returns the new ID or the field errors. With [requireUniqueName] the
+     * item is not saved when another item has the same name; [ItemSaveResult.DuplicateName] lets the caller
+     * ask the user and retry without the check ("Add anyway", AC 1.1.4). The check runs in the same
+     * transaction as the insert.
+     */
+    suspend fun createItem(form: ItemForm, requireUniqueName: Boolean = false): ItemSaveResult = database.withTransaction {
         val valid = when (val result = ItemFormValidator.validate(form)) {
             is ItemValidation.Invalid -> return@withTransaction ItemSaveResult.Invalid(result.errors)
             is ItemValidation.Valid -> result.item
+        }
+        if (requireUniqueName && dao.getItemNames().any { sameItemName(it, valid.name) }) {
+            return@withTransaction ItemSaveResult.DuplicateName(valid.name)
         }
         val now = timeProvider.now().toEpochMilli()
         val hasSchedule = valid.dailyTimes.isNotEmpty()

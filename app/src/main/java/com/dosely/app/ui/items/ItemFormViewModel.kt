@@ -34,6 +34,8 @@ data class ItemFormUiState(
     val savedItemId: Long? = null,
     /** The edited item no longer exists. */
     val missing: Boolean = false,
+    /** Add mode: the trimmed name that matches an existing item; the confirmation dialog is shown while set. */
+    val duplicateNamePrompt: String? = null,
 ) {
     val isEdit: Boolean get() = itemId != null
 }
@@ -118,13 +120,26 @@ class ItemFormViewModel(
         )
     }
 
-    fun onSave() {
+    /** Save item / Save changes. In Add mode a duplicate name first asks for confirmation (AC 1.1.4). */
+    fun onSave() = save(requireUniqueName = true)
+
+    /** "Add anyway" in the duplicate name dialog: saves a new, separate item. */
+    fun onConfirmDuplicateName() {
+        if (_uiState.value.duplicateNamePrompt == null) return
+        _uiState.update { it.copy(duplicateNamePrompt = null) }
+        save(requireUniqueName = false)
+    }
+
+    /** "Cancel" in the duplicate name dialog: closes it and keeps the draft. */
+    fun onDismissDuplicateName() = _uiState.update { it.copy(duplicateNamePrompt = null) }
+
+    private fun save(requireUniqueName: Boolean) {
         val current = _uiState.value
-        if (current.saving || current.loading || current.savedItemId != null) return
+        if (current.saving || current.loading || current.savedItemId != null || current.duplicateNamePrompt != null) return
         _uiState.update { it.copy(saving = true) }
         viewModelScope.launch {
             val result = if (itemId == null) {
-                repository.createItem(current.form)
+                repository.createItem(current.form, requireUniqueName = requireUniqueName)
             } else {
                 repository.updateItem(itemId, current.form)
             }
@@ -138,6 +153,11 @@ class ItemFormViewModel(
                         expanded = state.expanded + result.errors.sections(),
                     )
                     ItemSaveResult.NotFound -> state.copy(saving = false, missing = true)
+                    is ItemSaveResult.DuplicateName -> state.copy(
+                        saving = false,
+                        errors = ItemFormErrors(),
+                        duplicateNamePrompt = result.name,
+                    )
                 }
             }
         }

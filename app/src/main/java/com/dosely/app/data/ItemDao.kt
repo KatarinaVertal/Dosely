@@ -30,6 +30,9 @@ interface ItemDao {
     @Query("SELECT * FROM items WHERE id = :id")
     suspend fun getItem(id: Long): ItemEntity?
 
+    @Query("SELECT name FROM items")
+    suspend fun getItemNames(): List<String>
+
     @Insert
     suspend fun insertItem(item: ItemEntity): Long
 
