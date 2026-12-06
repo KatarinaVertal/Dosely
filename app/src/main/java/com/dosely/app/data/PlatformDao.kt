@@ -7,7 +7,8 @@ import androidx.room.Query
 
 /**
  * Room side of the Android reminder and notification work (DESIGN.md sections 4.2, 7 and 8): pending platform
- * cancellations, armable reminder plans, once-only plan processing and the completion of Low stock alert events.
+ * cancellations, armable reminder plans, once-only plan processing, closing plans past their grace period and the
+ * completion of Low stock alert events.
  */
 @Dao
 interface PlatformDao {
@@ -39,6 +40,13 @@ interface PlatformDao {
     /** Pending plans due after [from] and at or before [until], soonest first. */
     @Query("SELECT * FROM dose_reminders WHERE state = 'PENDING' AND due_at > :from AND due_at <= :until ORDER BY due_at")
     suspend fun getArmablePlans(from: Long, until: Long): List<DoseReminderEntity>
+
+    /**
+     * PENDING plans (scheduled or snoozed) due strictly before [before]. With `before = now - grace` these are the plans
+     * whose 60-minute grace period has ended (DESIGN.md section 8).
+     */
+    @Query("SELECT * FROM dose_reminders WHERE state = 'PENDING' AND due_at < :before ORDER BY due_at")
+    suspend fun getPendingPlansDueBefore(before: Long): List<DoseReminderEntity>
 
     /** Marks the plan with exactly this revision processed; 0 when it is no longer the current pending plan. */
     @Query(

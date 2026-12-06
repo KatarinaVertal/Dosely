@@ -66,6 +66,31 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 }
 
+/**
+ * The device time zone or wall-clock time changed (DESIGN.md sections 4.4 and 8, step 9). Runs the same
+ * reconciliation pass as launch and resume: the step 8 zone rules re-resolve future pending occurrences and scheduled
+ * plans, then the reminder pass applies the 60-minute grace period, performs recorded cancellations and arms the
+ * current plans. Android also fires at once every alarm the moved clock has passed; those callbacks apply the same
+ * grace period at delivery.
+ */
+class SystemTimeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!handles(intent.action)) return
+        runAsync(context, TAG) { reconcile(it) }
+    }
+
+    companion object {
+        private const val TAG = "SystemTimeReceiver"
+
+        /** `ACTION_TIMEZONE_CHANGED` and `ACTION_TIME_CHANGED` (`android.intent.action.TIME_SET`). */
+        fun handles(action: String?): Boolean =
+            action == Intent.ACTION_TIMEZONE_CHANGED || action == Intent.ACTION_TIME_CHANGED
+
+        /** What the receiver runs for a handled broadcast; returns false when the Room pass could not be written. */
+        suspend fun reconcile(container: AppContainer): Boolean = container.scheduleSync.run()
+    }
+}
+
 /** Exact alarm access was granted: re-arm current plans so they use exact alarms (DESIGN.md section 8). */
 class ExactAlarmPermissionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

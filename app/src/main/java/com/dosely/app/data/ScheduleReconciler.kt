@@ -101,7 +101,8 @@ class ScheduleReconciler(
         //      is never planned again, so a plan cancelled by Taken or Skip stays cancelled after Undo (DESIGN.md
         //      section 6).
         //    - A SNOOZED plan keeps its absolute instant.
-        //    Other past PENDING plans are left unchanged (open finding for step 9, DESIGN.md section 8).
+        //    Other past PENDING plans are left to the 60-minute grace period of the reminder reconciliation pass
+        //    (ReminderCoordinator, DESIGN.md section 8).
         val remindersActive = item.remindersEnabled && times.isNotEmpty()
         var reResolved = 0
         var expired = 0

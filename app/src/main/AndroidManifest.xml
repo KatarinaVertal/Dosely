@@ -38,6 +38,16 @@
             android:name=".reminders.NotificationActionReceiver"
             android:exported="false" />
 
+        <!-- Time zone or device time changed: reconcile occurrences and reminder alarms (DESIGN.md section 8). -->
+        <receiver
+            android:name=".reminders.SystemTimeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+
         <!-- Exact alarm access granted: re-arm current reminders. -->
         <receiver
             android:name=".reminders.ExactAlarmPermissionReceiver"

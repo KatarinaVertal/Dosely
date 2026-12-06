@@ -8,6 +8,7 @@ import com.dosely.app.data.DoselyDatabase
 import com.dosely.app.data.ItemEntity
 import com.dosely.app.data.LowStockPermissionWait
 import com.dosely.app.data.PlatformCancellationKind
+import com.dosely.app.data.PlatformCancellations
 import com.dosely.app.data.PlatformKeys
 import com.dosely.app.data.PlatformSyncHook
 import com.dosely.app.data.ReminderState
@@ -43,6 +44,12 @@ enum class ReminderDelivery {
     /** The callback arrived well before the plan's due time (the clock moved back); the alarm is armed again. */
     NOT_DUE,
 
+    /**
+     * The callback arrived more than [ReminderCoordinator.GRACE_PERIOD_MS] after the plan's due time (for example right
+     * after the device time was moved forward): the plan was processed without posting (DESIGN.md section 8).
+     */
+    EXPIRED,
+
     /** The plan was replaced, cancelled, already processed or deleted: exit without a write. */
     STALE,
 }
@@ -61,7 +68,10 @@ enum class StockAlertOutcome {
  * Reminder reconciliation (DESIGN.md sections 5, 7 and 8): compares the persisted plans, pending platform
  * cancellations and pending Low stock events with Android, and delivers reminder alarms.
  *
- * [sync] runs after every committed command and on each launch / resume / maintenance pass. It
+ * [sync] runs after every committed command and on each launch / resume / maintenance / time or zone change pass. It
+ * 0. closes every PENDING plan (scheduled or snoozed) more than [GRACE_PERIOD_MS] past its due time as PROCESSED,
+ *    without a notification, and records the cancellation of its alarm (DESIGN.md section 8, step 9). A plan within
+ *    the grace period stays PENDING and its armed alarm is left alone, so a delayed Android callback still posts;
  * 1. performs every recorded cancellation (obsolete alarm revisions, dismissed dose notifications, a deleted item's
  *    notifications) and clears each record once its Android operation succeeded, so interrupted work is retried;
  * 2. arms the one-shot alarm of every PENDING plan due within [ARM_WINDOW_MS]. Re-arming the same dose and revision
@@ -99,6 +109,7 @@ class ReminderCoordinator(
     private val itemDao = database.itemDao()
     private val stockDao = database.stockDao()
     private val stock = StockRepository(database, timeProvider)
+    private val cancellations = PlatformCancellations(database)
 
     override suspend fun afterCommit() = sync()
 
@@ -106,6 +117,7 @@ class ReminderCoordinator(
         try {
             mutex.withLock {
                 withContext(Dispatchers.IO) {
+                    guarded("grace period") { closePlansPastGracePeriod() }
                     guarded("cancellations") { performCancellations() }
                     guarded("alarms") { armCurrentPlans() }
                     guarded("low stock") { postPendingStockAlerts() }
@@ -129,6 +141,23 @@ class ReminderCoordinator(
         } catch (e: Exception) {
             Log.w(TAG, "Reminder sync step '$step' failed; the next pass retries it", e)
         }
+    }
+
+    /**
+     * The 60-minute grace period for past PENDING plans (DESIGN.md section 8): in one Room transaction, every PENDING
+     * plan, scheduled or snoozed, due more than [GRACE_PERIOD_MS] before now is marked PROCESSED with its current
+     * revision and the cancellation of its alarm is recorded; [performCancellations] then removes the alarm. Nothing
+     * is posted and the dose stays Pending (Overdue in Today). A plan exactly [GRACE_PERIOD_MS] past its due time is
+     * still within the period. Returns the number of plans closed.
+     */
+    internal suspend fun closePlansPastGracePeriod(): Int = database.withTransaction {
+        val cutoff = timeProvider.now().toEpochMilli() - GRACE_PERIOD_MS
+        var closed = 0
+        for (plan in platformDao.getPendingPlansDueBefore(cutoff)) {
+            cancellations.alarm(plan.doseId, plan.planRevision)
+            closed += platformDao.markPlanProcessed(plan.doseId, plan.planRevision)
+        }
+        closed
     }
 
     /**
@@ -218,8 +247,10 @@ class ReminderCoordinator(
     /**
      * Alarm callback for [doseId] / [planRevision] (DESIGN.md section 8). In one transaction: the persisted plan must
      * still be PENDING with this exact revision (otherwise the callback is stale and exits without a write); the plan
-     * is then processed once. The notification is posted only while the dose is still an eligible Pending dose of
-     * today or yesterday, the item still has a schedule with dose reminders on, and Android permits posting.
+     * is then processed once. A callback more than [GRACE_PERIOD_MS] after the due time posts nothing
+     * ([ReminderDelivery.EXPIRED]); exactly [GRACE_PERIOD_MS] late still posts. The notification is posted only while
+     * the dose is still an eligible Pending dose of today or yesterday, the item still has a schedule with dose
+     * reminders on, and Android permits posting.
      */
     suspend fun deliverReminder(doseId: Long, planRevision: Long): ReminderDelivery {
         val result = withContext(Dispatchers.IO) {
@@ -234,6 +265,12 @@ class ReminderCoordinator(
         if (plan.planRevision != planRevision || plan.state != ReminderState.PENDING) return ReminderDelivery.STALE
         val now = timeProvider.now()
         if (now.toEpochMilli() < plan.dueAt - EARLY_TOLERANCE_MS) return ReminderDelivery.NOT_DUE
+        if (now.toEpochMilli() - plan.dueAt > GRACE_PERIOD_MS) {
+            // Later than the grace period (also a callback Android fires at once after the time moved forward):
+            // close the plan without posting (DESIGN.md section 8). The one-shot alarm has already fired.
+            platformDao.markPlanProcessed(doseId, planRevision)
+            return ReminderDelivery.EXPIRED
+        }
         val dose = doseDao.getDose(doseId) ?: return ReminderDelivery.STALE
         val item = itemDao.getItem(dose.itemId) ?: return ReminderDelivery.STALE
         platformDao.markPlanProcessed(doseId, planRevision)
@@ -366,5 +403,12 @@ class ReminderCoordinator(
 
         /** A callback this much before the due time is treated as not yet due (the device clock moved back). */
         const val EARLY_TOLERANCE_MS = 60_000L
+
+        /**
+         * Grace period for past PENDING plans (DESIGN.md section 8): Android may deliver an armed alarm, especially an
+         * inexact one, up to an hour late. Up to and including this long after its due time a plan stays PENDING and
+         * a callback still posts; later, a reconciliation pass or a callback closes it as PROCESSED without posting.
+         */
+        const val GRACE_PERIOD_MS = 60L * 60 * 1000
     }
 }
