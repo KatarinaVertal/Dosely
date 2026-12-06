@@ -162,8 +162,9 @@ class BootReceiverTest {
         assertEquals(ReminderKind.SNOOZED, liveSnooze.kind)
         assertEquals(ReminderState.CANCELLED, plan(answered)!!.state)
 
-        // The device is turned off at 09:55 and starts at 10:00: the 09:45 reminder and the 09:35 snooze passed while
-        // it was down, within 60 minutes, which a running device would still deliver.
+        // The device is turned off at 09:55 and starts at 10:00: the 09:45 reminder and the 09:35 snooze came due
+        // before it was turned off, still within 60 minutes, which a running device would deliver. A restart expires
+        // every plan that is due at boot, whenever its time passed.
         setNow("2026-12-05T10:00")
         val (restarted, after) = restart()
         boot(restarted)
