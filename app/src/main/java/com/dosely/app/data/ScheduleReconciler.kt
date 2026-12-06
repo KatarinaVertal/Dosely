@@ -47,7 +47,8 @@ data class ReconcileResult(
  * a recorded response gets a SCHEDULED/PENDING plan due at its scheduled instant (revision 1); an undone dose gets
  * no new reminder (DESIGN.md section 6). A re-resolved occurrence moves its pending
  * SCHEDULED plan and advances the revision, or expires it (PROCESSED) when the new time has already passed; a
- * PROCESSED plan whose displaced dose returns to the future is planned again (step 8 zone change rules).
+ * PROCESSED or CANCELLED plan of a never-answered displaced dose that returns to the future is planned again while
+ * reminders are active (step 8 zone change rules).
  * Without a schedule or with reminders off, every PENDING plan (scheduled and snoozed) is CANCELLED with an
  * advanced revision.
  *
@@ -90,9 +91,10 @@ class ScheduleReconciler(
         //      notification, never delivered late); otherwise the plan moves with an advanced revision.
         //    - A dose whose time has passed keeps its instant unless it is displaced and the new zone puts its time
         //      in the future again: it returns there with zone_displaced = 0. Its reminder is planned again only while
-        //      it is still eligible (Pending, never answered, schedule with reminders on): a PROCESSED row is reused
-        //      with an advanced revision; a dose without a row gets one in step 3; a CANCELLED row stays cancelled
-        //      (Undo precedence, DESIGN.md section 6).
+        //      it is still eligible (Pending, never answered, schedule with reminders on): its PROCESSED or CANCELLED
+        //      row is reused with an advanced revision and a dose without a row gets one in step 3. An answered dose
+        //      is never planned again, so a plan cancelled by Taken or Skip stays cancelled after Undo (DESIGN.md
+        //      section 6).
         //    - A SNOOZED plan keeps its absolute instant.
         //    Other past PENDING plans are left unchanged (open finding for step 9, DESIGN.md section 8).
         val remindersActive = item.remindersEnabled && times.isNotEmpty()
@@ -121,12 +123,15 @@ class ScheduleReconciler(
                             doseDao.expireScheduledReminder(dose.id, movedMs)
                             expired++
                         }
-                    } else if (returned && plan != null && plan.state == ReminderState.PROCESSED &&
+                    } else if (returned && plan != null && plan.state != ReminderState.PENDING &&
                         remindersActive && dose.neverAnswered()
                     ) {
                         // Same dose_reminders row, SCHEDULED/PENDING with an advanced revision: callbacks and
                         // notification actions of the earlier plan are stale. The new notification uses the dose's
-                        // notification identity, so it replaces an earlier one that is still shown.
+                        // notification identity, so it replaces an earlier one that is still shown. A never-answered
+                        // dose's CANCELLED plan was cancelled only because reminders were off or the schedule was
+                        // removed, so it is planned again like a PROCESSED one (DESIGN.md sections 4.4 and 6); a plan
+                        // cancelled by Taken or Skip belongs to an answered dose and stays cancelled after Undo.
                         doseDao.rescheduleReminder(dose.id, movedMs)
                         replanned++
                     }
@@ -216,9 +221,11 @@ class ScheduleReconciler(
     /**
      * Dose reminders became effective again (turned on, or a schedule added to an item with the toggle on):
      * re-arms the cancelled plans of future pending occurrences that never had a recorded response, as SCHEDULED
-     * plans with an advanced revision. A plan cancelled by Taken or Skip stays cancelled after Undo ("Undo takes
-     * precedence over re-enabling reminders", DESIGN.md section 6). Occurrences without a plan get one from the
-     * following reconciliation, under the same never-answered rule.
+     * plans with an advanced revision. A PROCESSED plan is re-armed too when its dose has since moved to a new
+     * future time (a displaced dose that returned while reminders were off, DESIGN.md section 4.4); a plan processed
+     * at the dose's current time is left alone, so a delivered reminder is not repeated. A plan cancelled by Taken or
+     * Skip stays cancelled after Undo ("Undo takes precedence over re-enabling reminders", DESIGN.md section 6).
+     * Occurrences without a plan get one from the following reconciliation, under the same never-answered rule.
      */
     internal suspend fun rearmFuturePlans(itemId: Long, now: Instant): Int {
         val nowMs = now.toEpochMilli()
@@ -226,9 +233,9 @@ class ScheduleReconciler(
         var rearmed = 0
         for (dose in doseDao.getDoses(itemId)) {
             val plan = plans[dose.id] ?: continue
-            if (dose.neverAnswered() && dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs &&
-                plan.state == ReminderState.CANCELLED
-            ) {
+            val inactive = plan.state == ReminderState.CANCELLED ||
+                (plan.state == ReminderState.PROCESSED && plan.dueAt != dose.scheduledAt)
+            if (dose.neverAnswered() && dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs && inactive) {
                 doseDao.rescheduleReminder(dose.id, dose.scheduledAt)
                 rearmed++
             }

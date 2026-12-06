@@ -1334,4 +1334,168 @@ class ReminderCoordinatorTest {
         assertEquals(ReminderState.CANCELLED, plan(undone)!!.state)
         assertTrue(platform.dosePosts.isEmpty())
     }
+
+    // ---- reminders cancelled only by turning them off, then a zone round trip (DESIGN.md sections 4.4 and 6) ------
+
+    /** Plan revisions armed for [d] since [fromIndex] of the arm history; repeated arming of one identity counts once. */
+    private fun armedRevisionsSince(d: DoseEntity, fromIndex: Int): Set<Long> =
+        platform.armHistory.drop(fromIndex).filter { it.first == d.id }.map { it.second }.toSet()
+
+    /** Exactly one SCHEDULED/PENDING plan at 10:00 with one armed alarm, and a further pass changes nothing. */
+    private fun assertPlannedOnceAtTen(d: DoseEntity, armsFrom: Int) {
+        val ten = local("2026-12-04T10:00")
+        val p = plan(d)!!
+        assertEquals(ReminderKind.SCHEDULED, p.kind)
+        assertEquals(ReminderState.PENDING, p.state)
+        assertEquals(ten.toEpochMilli(), p.dueAt)
+        assertEquals(mapOf(p.planRevision to ten), platform.armedFor(d.id))
+        assertEquals(setOf(p.planRevision), armedRevisionsSince(d, armsFrom))
+        scheduleSync()
+        sync()
+        assertEquals(p, plan(d))
+        assertEquals(mapOf(p.planRevision to ten), platform.armedFor(d.id))
+        assertEquals(setOf(p.planRevision), armedRevisionsSince(d, armsFrom))
+    }
+
+    /**
+     * A never-answered dose whose plan was CANCELLED only because reminders were turned off is displaced and returns.
+     * Turning reminders on while it is displaced or only after its return gives the same result: exactly one
+     * SCHEDULED/PENDING plan at its original time with one armed alarm.
+     */
+    @Test
+    fun remindersTurnedOnWhileDisplacedOrAfterTheReturnPlanTheCancelledReminderExactlyOnce() {
+        val duringItem = create(form(600, name = "During"))
+        val afterItem = create(form(600, name = "After"))
+        val during = dose(duringItem, "2026-12-04", 600)
+        val after = dose(afterItem, "2026-12-04", 600)
+
+        setNow("2026-12-04T08:00")
+        update(duringItem, form(600, name = "During", reminders = false))
+        update(afterItem, form(600, name = "After", reminders = false))
+        assertEquals(ReminderState.CANCELLED, plan(during)!!.state)
+        assertEquals(ReminderState.CANCELLED, plan(after)!!.state)
+
+        setNow("2026-12-04T08:05")
+        clock.zoneId = moscow
+        scheduleSync()
+        assertTrue(reload(during)!!.zoneDisplaced)
+        assertTrue(reload(after)!!.zoneDisplaced)
+        assertEquals(ReminderState.CANCELLED, plan(during)!!.state)
+
+        // Order 1: reminders on while the dose is displaced (its time is past, so nothing is armed yet).
+        val armsDuring = platform.armHistory.size
+        update(duringItem, form(600, name = "During"))
+        assertEquals(ReminderState.CANCELLED, plan(during)!!.state)
+        assertFalse(platform.everArmed(during.id, armsDuring))
+
+        clock.zoneId = zone
+        scheduleSync()
+        assertFalse(reload(during)!!.zoneDisplaced)
+        assertPlannedOnceAtTen(during, armsDuring)
+        // Order 2: reminders are still off at the return, so nothing is planned yet.
+        assertEquals(ReminderState.CANCELLED, plan(after)!!.state)
+        assertTrue(platform.armedFor(after.id).isEmpty())
+
+        val armsAfter = platform.armHistory.size
+        update(afterItem, form(600, name = "After"))
+        assertPlannedOnceAtTen(after, armsAfter)
+
+        // Both orders end in the same plan.
+        assertEquals(plan(during)!!.copy(doseId = 0), plan(after)!!.copy(doseId = 0))
+        assertTrue(platform.dosePosts.isEmpty())
+    }
+
+    /**
+     * A plan the zone change expired (PROCESSED) while reminders were then turned off during the displacement: turning
+     * reminders on before or after the return gives the same single reminder at the original time.
+     */
+    @Test
+    fun anExpiredPlanWithRemindersOffDuringTheDisplacementIsPlannedOnceInEitherOrder() {
+        val duringItem = create(form(600, name = "During"))
+        val afterItem = create(form(600, name = "After"))
+        val during = dose(duringItem, "2026-12-04", 600)
+        val after = dose(afterItem, "2026-12-04", 600)
+
+        setNow("2026-12-04T08:05")
+        clock.zoneId = moscow
+        scheduleSync()
+        assertEquals(ReminderState.PROCESSED, plan(during)!!.state)
+        assertEquals(ReminderState.PROCESSED, plan(after)!!.state)
+        update(duringItem, form(600, name = "During", reminders = false))
+        update(afterItem, form(600, name = "After", reminders = false))
+
+        val armsDuring = platform.armHistory.size
+        update(duringItem, form(600, name = "During"))
+        clock.zoneId = zone
+        scheduleSync()
+        assertPlannedOnceAtTen(during, armsDuring)
+        assertEquals(ReminderState.PROCESSED, plan(after)!!.state)
+        assertTrue(platform.armedFor(after.id).isEmpty())
+
+        val armsAfter = platform.armHistory.size
+        update(afterItem, form(600, name = "After"))
+        assertPlannedOnceAtTen(after, armsAfter)
+        assertEquals(plan(during)!!.copy(doseId = 0), plan(after)!!.copy(doseId = 0))
+    }
+
+    /** Turning reminders off and on does not repeat a reminder already delivered at the dose's current time. */
+    @Test
+    fun turningRemindersBackOnDoesNotRepeatADeliveredReminder() {
+        val id = create(form(600))
+        val d = dose(id, "2026-12-04", 600)
+        setNow("2026-12-04T09:59:30")
+        sync()
+        deliver(d)
+        assertEquals(ReminderState.PROCESSED, plan(d)!!.state)
+        val delivered = plan(d)!!
+        val posts = platform.dosePosts.size
+
+        setNow("2026-12-04T09:59:40")
+        update(id, form(600, reminders = false))
+        val armsBefore = platform.armHistory.size
+        update(id, form(600))
+        assertEquals(delivered, plan(d))
+        assertFalse(platform.everArmed(d.id, armsBefore))
+        assertEquals(posts, platform.dosePosts.size)
+    }
+
+    /**
+     * Undo precedence: a displaced dose answered with Taken and undone keeps its cancelled reminder whether reminders
+     * are turned off and on while it is displaced or after its return.
+     */
+    @Test
+    fun anUndoneDisplacedDoseGetsNoReminderWhenRemindersAreToggledInEitherOrder() {
+        val duringItem = create(form(600, name = "During"))
+        val afterItem = create(form(600, name = "After"))
+        val during = dose(duringItem, "2026-12-04", 600)
+        val after = dose(afterItem, "2026-12-04", 600)
+
+        setNow("2026-12-04T08:05")
+        for (d in listOf(during, after)) {
+            assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+            assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.UNDO))
+        }
+        clock.zoneId = moscow
+        scheduleSync()
+        assertTrue(reload(during)!!.zoneDisplaced)
+        val armsBefore = platform.armHistory.size
+
+        update(duringItem, form(600, name = "During", reminders = false))
+        update(duringItem, form(600, name = "During"))
+        clock.zoneId = zone
+        scheduleSync()
+        update(afterItem, form(600, name = "After", reminders = false))
+        update(afterItem, form(600, name = "After"))
+        scheduleSync()
+
+        for (d in listOf(during, after)) {
+            val back = reload(d)!!
+            assertEquals(DoseStatus.PENDING, back.status)
+            assertEquals(local("2026-12-04T10:00").toEpochMilli(), back.scheduledAt)
+            assertFalse(back.zoneDisplaced)
+            assertEquals(ReminderState.CANCELLED, plan(d)!!.state)
+            assertFalse(platform.everArmed(d.id, armsBefore))
+            assertTrue(platform.armedFor(d.id).isEmpty())
+        }
+    }
 }

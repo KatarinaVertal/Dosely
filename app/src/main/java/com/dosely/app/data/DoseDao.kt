@@ -101,7 +101,7 @@ interface DoseDao {
     /**
      * Zone change: a pending SCHEDULED plan whose re-resolved time [dueAt] has already passed expires without being
      * delivered (DESIGN.md section 4.4). Like a delivery blocked by Android it becomes PROCESSED with its revision
-     * unchanged, so a late callback of its alarm is stale. Schema v1 has no separate expired state.
+     * unchanged, so a late callback of its alarm is stale. The schema has no separate expired state.
      */
     @Query(
         "UPDATE dose_reminders SET state = 'PROCESSED', due_at = :dueAt " +
