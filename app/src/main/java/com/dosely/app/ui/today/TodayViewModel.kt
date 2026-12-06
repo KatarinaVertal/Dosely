@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.dosely.app.AppContainer
 import com.dosely.app.data.DoseRepository
 import com.dosely.app.data.ScheduleSync
+import com.dosely.app.data.ZoneChangeNotice
 import com.dosely.app.domain.DoseAction
 import com.dosely.app.domain.DosePlanner
 import com.dosely.app.domain.SavedOccurrence
@@ -56,7 +57,17 @@ class TodayViewModel(
     private val doses: DoseRepository,
     private val timeProvider: TimeProvider,
     private val scheduleSync: ScheduleSync?,
+    private val zoneChangeNotice: ZoneChangeNotice? = null,
 ) : ViewModel() {
+
+    /** True while a detected time zone change has not been announced on Today yet (DESIGN.md section 4.4, step 10). */
+    val zoneChangeNoticePending: StateFlow<Boolean> = zoneChangeNotice?.pending ?: MutableStateFlow(false).asStateFlow()
+
+    /** The notice was handed to the screen; clears the stored flag so it is not shown again. */
+    fun onZoneChangeNoticeShown() {
+        // The stored flag is written with commit(); keep that disk write off the main thread.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { zoneChangeNotice?.markShown() }
+    }
 
     /** Null follows the current date, including across midnight. A preview date is kept as an absolute date. */
     private val selectedDate = MutableStateFlow<LocalDate?>(null)
@@ -153,7 +164,7 @@ class TodayViewModel(
         private const val TAG = "TodayViewModel"
 
         fun factory(container: AppContainer): ViewModelProvider.Factory = viewModelFactory {
-            initializer { TodayViewModel(container.doseRepository, container.timeProvider, container.scheduleSync) }
+            initializer { TodayViewModel(container.doseRepository, container.timeProvider, container.scheduleSync, container.zoneChangeNotice) }
         }
     }
 }

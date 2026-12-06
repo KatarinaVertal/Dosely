@@ -38,7 +38,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dosely.app.domain.DoseAction
 import com.dosely.app.domain.DoseDisplayStatus
@@ -50,6 +57,7 @@ import com.dosely.app.ui.components.formatMinuteOfDay
 import com.dosely.app.ui.components.is24HourClock
 import com.dosely.app.ui.navigation.TopLevelDestination
 import com.dosely.app.ui.theme.DoselyDimens
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -79,6 +87,9 @@ fun todayHeaderDate(date: LocalDate): String = date.format(headerDateFormat)
 /** Brief message after a dose action's write actually failed (DESIGN.md section 6). */
 const val DOSE_ACTION_SAVE_ERROR = "Your change wasn't saved. Try again."
 
+/** One-time notice after a detected time zone change (DESIGN.md section 4.4, SPEC AC 2.3.5). */
+const val ZONE_CHANGE_NOTICE = "Your time zone changed. Your dose schedule may have shifted."
+
 @Composable
 fun TodayRoute(
     viewModel: TodayViewModel,
@@ -94,6 +105,28 @@ fun TodayRoute(
         viewModel.actionFailure.filterNotNull().collect {
             viewModel.onActionFailureShown()
             snackbarHostState.showSnackbar(DOSE_ACTION_SAVE_ERROR, duration = SnackbarDuration.Short)
+        }
+    }
+    // The time zone change notice: a short snackbar, shown once, the next time Today is shown. It is only queued while
+    // the screen is at least STARTED, and the stored flag is cleared only once the host really displays it (not while
+    // it waits behind another snackbar, and not while the app is in the background). Leaving earlier cancels the
+    // queued request and keeps the flag, so the notice comes back the next time Today is shown. It has no action and
+    // does not block the screen.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, snackbarHostState, lifecycleOwner) {
+        if (snackbarHostState == null) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.zoneChangeNoticePending.filter { it }.collect {
+                coroutineScope {
+                    val markWhenDisplayed = launch {
+                        snapshotFlow { snackbarHostState.currentSnackbarData?.visuals?.message }
+                            .first { it == ZONE_CHANGE_NOTICE }
+                        viewModel.onZoneChangeNoticeShown()
+                    }
+                    snackbarHostState.showSnackbar(ZONE_CHANGE_NOTICE, duration = SnackbarDuration.Short)
+                    markWhenDisplayed.cancel()
+                }
+            }
         }
     }
     // Re-evaluate the calendar windows on resume and immediately after a device time or zone change
