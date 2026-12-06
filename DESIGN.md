@@ -355,7 +355,7 @@ Complete and verify each step before moving on. Use Section 9.2 to select checks
    - a snoozed plan keeps its instant;
    - a round trip: the plan expires in the first zone change, and after the change back it is `PENDING` again with a higher plan revision and an armed alarm, while a callback or notification action carrying the old revision is rejected;
    - a delivered but unanswered dose moved back into the future gets one new reminder that replaces its earlier notification;
-   - an answered dose, a dose whose plan is `CANCELLED`, an item with reminders off and an item without a schedule get no new plan after the round trip;
+   - an answered dose, an item with reminders off and an item without a schedule get no new plan after the round trip, and a dose answered with Taken or Skip and then undone keeps its cancelled reminder: Undo never restores it. A `CANCELLED` plan of a dose that never had a recorded response can be planned again when the dose meets the conditions in Section 4.4;
    - a return to the original zone moves a displaced dose back to its original time, sets `zone_displaced` back to 0 and arms its reminder with a new revision;
    - several zone changes in a row: A → B → C → A where the dose stays in the past in B and C and returns only in A, and A → B → C where it returns already in C;
    - a dose that was Overdue before the first zone change stays Overdue at its stored time after A → B → A, even when a new zone puts its local time in the future, and keeps `zone_displaced = 0`;

@@ -17,7 +17,12 @@ data class ReconcileResult(
     val cancelledPlans: Int = 0,
     /** Scheduled plans a zone change moved into the past: PROCESSED without a notification (DESIGN.md section 4.4). */
     val expiredPlans: Int = 0,
-    /** PROCESSED plans planned again because a later zone change moved their dose back into the future. */
+    /**
+     * Existing PROCESSED or CANCELLED plans planned again in this pass because a later zone change moved their
+     * never-answered, displaced dose back into the future while its item has a schedule and reminders on. A returning
+     * dose without a plan row is counted in [createdPlans]; re-arming when reminders are turned on
+     * ([ScheduleReconciler.rearmFuturePlans]) is not counted here.
+     */
     val replannedPlans: Int = 0,
     val nextHorizonRefresh: Instant? = null,
 ) {
