@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
@@ -395,9 +396,58 @@ class TodayUiTest {
         composeRule.onNodeWithText("No scheduled doses").assertIsDisplayed()
         composeRule.onNodeWithText("Add an item with a daily schedule to see your upcoming doses here.").assertIsDisplayed()
         composeRule.onNodeWithText("Friday, 4 December").assertIsDisplayed()
-        assertTrue(!exists(TodayTags.DATE_STRIP))
+        // The mini calendar stays visible with Today selected; the empty state sits below it.
+        composeRule.onNodeWithTag(TodayTags.DATE_STRIP).assertIsDisplayed()
+        composeRule.onNodeWithTag(TodayTags.date(0)).assertIsSelected()
         composeRule.onNodeWithText("Go to My Items").performClick()
         composeRule.onNodeWithTag(TopLevelDestination.MY_ITEMS.tabTestTag).assertIsSelected()
+    }
+
+    /** First launch of a clean install: no item at all, yet the date strip shows right away with Today selected. */
+    @Test
+    fun theDateStripIsVisibleOnFirstLaunchWithNoData() {
+        setNow("2026-12-04T10:00")
+        launch()
+        waitForTag(TodayTags.EMPTY)
+        composeRule.onNodeWithTag(TodayTags.DATE_STRIP).assertIsDisplayed()
+        composeRule.onNodeWithTag(TodayTags.date(0)).assertIsDisplayed().assertIsSelected().assertTextEquals("Today")
+        composeRule.onNodeWithText("Friday, 4 December").assertIsDisplayed()
+        composeRule.onNodeWithText("No scheduled doses").assertIsDisplayed()
+        composeRule.onNodeWithText("Go to My Items").assertIsDisplayed()
+    }
+
+    @Test
+    fun theEmptyStateIsBelowTheDateStrip() {
+        setNow("2026-12-04T10:00")
+        launch()
+        waitForTag(TodayTags.EMPTY)
+        val strip = composeRule.onNodeWithTag(TodayTags.DATE_STRIP).fetchSemanticsNode().boundsInRoot
+        val empty = composeRule.onNodeWithTag(TodayTags.EMPTY).fetchSemanticsNode().boundsInRoot
+        assertTrue("empty state (${empty.top}) must start below the strip (${strip.bottom})", empty.top >= strip.bottom)
+        assertTrue(top(TodayTags.DATE_STRIP) < top(TodayTags.EMPTY))
+    }
+
+    /** Switching days works without any dose: another day shows its own text, Today shows the empty state again. */
+    @Test
+    fun switchingDaysWorksInTheEmptyState() {
+        setNow("2026-12-04T10:00")
+        launch()
+        waitForTag(TodayTags.EMPTY)
+        selectStripDate(2)
+        waitForText("Sunday, 6 December")
+        composeRule.onNodeWithTag(TodayTags.date(2)).assertIsSelected()
+        composeRule.onNodeWithTag(TodayTags.date(0)).assertIsNotSelected()
+        waitForTag(TodayTags.NO_DOSES_ON_DAY)
+        composeRule.onNodeWithText("No doses scheduled for this day.").assertIsDisplayed()
+        assertTrue(!exists(TodayTags.EMPTY))
+        assertEquals(0, actionCount())
+        composeRule.onNodeWithTag(TodayTags.DATE_STRIP).assertIsDisplayed()
+
+        selectStripDate(0)
+        waitForTag(TodayTags.EMPTY)
+        composeRule.onNodeWithTag(TodayTags.date(0)).assertIsSelected()
+        waitForText("Friday, 4 December")
+        assertTrue(!exists(TodayTags.NO_DOSES_ON_DAY))
     }
 
     // ---- AC 1.4.1 (Today part) ---------------------------------------------------------------------------------

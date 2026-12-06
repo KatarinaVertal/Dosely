@@ -30,7 +30,7 @@ Use these screen layouts alongside [DESIGN.md](DESIGN.md). [SPEC.md](SPEC.md) de
 | Time zone notice | After a time zone change, a brief snackbar above the bottom navigation: “Your time zone changed. Your dose schedule may have shifted.” Shown once, the next time Today is shown. It has no action, disappears on its own and does not block the screen. |
 | Bottom navigation | **Today** · My Items · Refills |
 
-Future date selection shows a read-only preview. For the empty Today screen, show **No scheduled doses**, “Add an item with a daily schedule to see your upcoming doses here.”, and **Go to My Items**.
+Future date selection shows a read-only preview. For the empty Today screen, show **No scheduled doses**, “Add an item with a daily schedule to see your upcoming doses here.”, and **Go to My Items** below the mini calendar. The mini calendar is always shown, also on the first launch with no data, and selecting another day works there; a selected day without doses shows “No doses scheduled for this day.” instead of the empty state.
 
 ### Today variants
 

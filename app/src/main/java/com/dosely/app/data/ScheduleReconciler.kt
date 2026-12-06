@@ -110,7 +110,12 @@ class ScheduleReconciler(
         val slots = HashMap<Pair<String, Int>, DoseEntity>()
         for (dose in doseDao.getDoses(itemId)) {
             var current = dose
-            if (dose.status == DoseStatus.PENDING) {
+            // An orphan (the dose of a removed time, also when the last time was removed) stays where it is, displaced
+            // or not: it keeps its stored instant and flag and is not re-resolved, so a zone change neither moves it
+            // nor returns it to the future, and it gets no plan and no alarm (DESIGN.md section 4.4, orphan rule). A
+            // Pending orphan that was never displaced arises from Taken -> time removed -> Undo. It is re-resolved
+            // again once a re-added time re-links it (step 2).
+            if (dose.status == DoseStatus.PENDING && !dose.isOrphan()) {
                 val resolution = DosePlanner.reResolve(
                     LocalDate.parse(dose.originalDate), dose.minuteOfDay, dose.scheduledAt, dose.zoneDisplaced, now, zone,
                 )
@@ -130,8 +135,9 @@ class ScheduleReconciler(
                             expired++
                         }
                     } else if (returned && plan != null && plan.state != ReminderState.PENDING &&
-                        remindersActive && dose.neverAnswered()
+                        remindersActive && dose.neverAnswered() && !dose.isOrphan()
                     ) {
+                        // (A displaced orphan never gets here: it is not re-resolved at all.)
                         // Same dose_reminders row, SCHEDULED/PENDING with an advanced revision: callbacks and
                         // notification actions of the earlier plan are stale. The new notification uses the dose's
                         // notification identity, so it replaces an earlier one that is still shown. A never-answered
@@ -168,8 +174,36 @@ class ScheduleReconciler(
             } else if (existing.dailyDoseTimeId != planned.dailyTimeId) {
                 // Reuse the occurrence already in this slot (e.g. an answered dose of a time that was re-added).
                 doseDao.relinkDose(existing.id, planned.dailyTimeId)
-                slots[key] = existing.copy(dailyDoseTimeId = planned.dailyTimeId)
+                var linked = existing.copy(dailyDoseTimeId = planned.dailyTimeId)
                 relinked++
+                // Once re-linked, the dose is an ordinary dose of a kept time (DESIGN.md section 4.4): apply the
+                // normal rules right here, whichever path re-links it (a save with a re-added time, reminders turned
+                // on in the same save, a pass at launch). A displaced Pending dose is re-resolved now: it returns to
+                // its future time with zone_displaced = 0 when the zone puts it there. Then an existing PROCESSED or
+                // CANCELLED plan of a never-answered future Pending dose is reused with an advanced revision; a
+                // missing row is created by step 3; an answered dose keeps its cancelled plan (Undo precedence).
+                if (existing.isOrphan() && existing.status == DoseStatus.PENDING) {
+                    val resolution = DosePlanner.reResolve(
+                        LocalDate.parse(existing.originalDate), existing.minuteOfDay, existing.scheduledAt,
+                        existing.zoneDisplaced, now, zone,
+                    )
+                    if (resolution != null) {
+                        val movedMs = resolution.scheduledAt.toEpochMilli()
+                        doseDao.updateZoneResolution(existing.id, movedMs, resolution.zoneDisplaced)
+                        linked = linked.copy(scheduledAt = movedMs, zoneDisplaced = resolution.zoneDisplaced)
+                        reResolved++
+                    }
+                }
+                slots[key] = linked
+                if (remindersActive && existing.isOrphan() && linked.neverAnswered() && linked.status == DoseStatus.PENDING &&
+                    linked.scheduledAt > nowMs
+                ) {
+                    val plan = doseDao.getReminder(linked.id)
+                    if (plan != null && plan.state != ReminderState.PENDING) {
+                        doseDao.rescheduleReminder(linked.id, linked.scheduledAt)
+                        replanned++
+                    }
+                }
             }
         }
 
@@ -179,7 +213,9 @@ class ScheduleReconciler(
         if (remindersActive) {
             val planned = doseDao.getReminders(itemId).mapTo(HashSet()) { it.doseId }
             for (dose in slots.values) {
-                if (dose.neverAnswered() && dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs && dose.id !in planned) {
+                if (dose.neverAnswered() && !dose.isOrphan() && dose.status == DoseStatus.PENDING &&
+                    dose.scheduledAt > nowMs && dose.id !in planned
+                ) {
                     doseDao.insertReminder(
                         DoseReminderEntity(
                             doseId = dose.id,
@@ -241,7 +277,9 @@ class ScheduleReconciler(
             val plan = plans[dose.id] ?: continue
             val inactive = plan.state == ReminderState.CANCELLED ||
                 (plan.state == ReminderState.PROCESSED && plan.dueAt != dose.scheduledAt)
-            if (dose.neverAnswered() && dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs && inactive) {
+            if (dose.neverAnswered() && !dose.isOrphan() && dose.status == DoseStatus.PENDING &&
+                dose.scheduledAt > nowMs && inactive
+            ) {
                 doseDao.rescheduleReminder(dose.id, dose.scheduledAt)
                 rearmed++
             }
@@ -255,3 +293,10 @@ class ScheduleReconciler(
  * Undo clears the other response metadata, so a revision above zero is the lasting mark of a past response.
  */
 internal fun DoseEntity.neverAnswered(): Boolean = responseRevision == 0L
+
+/**
+ * True when the dose's schedule time was removed: `daily_dose_time_id` is NULL (ON DELETE SET NULL, DESIGN.md section
+ * 4.2) because the only way to lose the link is deleting the time row. Re-adding the minute later creates a new time
+ * row and relinks only occurrences of the planning window that still fit its activation cutoff.
+ */
+internal fun DoseEntity.isOrphan(): Boolean = dailyDoseTimeId == null

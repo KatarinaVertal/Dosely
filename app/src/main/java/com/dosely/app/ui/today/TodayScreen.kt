@@ -186,7 +186,10 @@ fun TodayScreen(
         modifier = modifier.testTag(TopLevelDestination.TODAY.screenTestTag),
     ) {
         if (projection == null) return@TabScreen
-        if (!projection.hasAnyDoses) {
+        // The mini calendar is always shown, Today selected on entry (WIREFRAMES.md), also without any dose. The empty
+        // state sits below it while Today is selected; another day shows that day's own "no doses" text.
+        DateStrip(projection = projection, onSelectToday = onSelectToday, onSelectDate = onSelectDate)
+        if (!projection.hasAnyDoses && !projection.isPreview) {
             EmptyState(
                 title = "No scheduled doses",
                 message = "Add an item with a daily schedule to see your upcoming doses here.",
@@ -194,10 +197,9 @@ fun TodayScreen(
                 onAction = onGoToMyItems,
                 modifier = Modifier.testTag(TodayTags.EMPTY),
             )
-            return@TabScreen
+        } else {
+            DoseList(projection = projection, onAction = onAction)
         }
-        DateStrip(projection = projection, onSelectToday = onSelectToday, onSelectDate = onSelectDate)
-        DoseList(projection = projection, onAction = onAction)
     }
 }
 

@@ -601,6 +601,454 @@ class ScheduleReconciliationTest {
         assertEquals(eightPlan, plan(eight.id))
     }
 
+    // ---- Removed schedule time of a displaced dose (DESIGN.md 4.4, orphan rule) ---------------------------
+
+    /**
+     * 08:00 and 20:00 saved at 07:00 CET; at 07:30 CET the zone changes to Moscow, which puts 08:00 local (05:00 UTC)
+     * into the past: the 08:00 dose is displaced and its plan PROCESSED. 20:00 follows the zone and stays planned.
+     */
+    private suspend fun displaceTheMorningDose(): Long {
+        val id = create(form(480, 1200))
+        setNow("2026-12-04T07:30")
+        clock.zoneId = moscow
+        reconciler.reconcileAll()
+        val eight = slot(id, "2026-12-04", 480)!!
+        assertTrue(eight.zoneDisplaced)
+        assertEquals(ReminderState.PROCESSED, plan(eight.id)!!.state)
+        return id
+    }
+
+    /** Returns to the original zone and checks that the orphaned 08:00 dose got no plan, no alarm and did not move. */
+    private suspend fun assertOrphanStaysUnplannedAfterTheReturn(id: Long) {
+        val before = slot(id, "2026-12-04", 480)!!
+        val planBefore = plan(before.id)
+        assertNull(before.dailyDoseTimeId)
+        assertTrue(before.zoneDisplaced)
+        val twentyBefore = slot(id, "2026-12-04", 1200)!!
+
+        clock.zoneId = zone
+        val back = reconciler.reconcileAll()
+        assertEquals(0, back.replannedPlans)
+        assertEquals(0, back.createdPlans)
+        // The dose of the removed time does not move back into the future: it keeps its stored past instant and its
+        // flag, and stays an ordinary past Pending dose (Overdue / Yesterday under the Today rules).
+        assertEquals(before, slot(id, "2026-12-04", 480))
+        assertTrue(slot(id, "2026-12-04", 480)!!.scheduledAt < clock.now().toEpochMilli())
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE item_id = $id AND original_date = '2026-12-04' AND minute_of_day = 480"))
+        assertEquals(planBefore, plan(before.id)) // no new revision, not PENDING again
+        assertTrue(planBefore == null || planBefore.state != ReminderState.PENDING)
+        assertEquals(0L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${before.id} AND state = 'PENDING'"))
+        // The kept 20:00 time is unaffected by the orphan rule: its dose and plan are still planned once.
+        assertEquals(twentyBefore.id, slot(id, "2026-12-04", 1200)!!.id)
+        assertEquals(ReminderState.PENDING, plan(twentyBefore.id)!!.state)
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${twentyBefore.id}"))
+        // A later pass and a reminders toggle still do not touch it.
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(planBefore, plan(before.id))
+    }
+
+    @Test
+    fun aRemovedTimeOfADisplacedDoseGetsNoPlanOrAlarmAfterTheReturn() = runBlocking {
+        val id = displaceTheMorningDose()
+        update(id, form(1200)) // remove 08:00, keep 20:00, while displaced in Moscow
+        assertNull(slot(id, "2026-12-04", 480)!!.dailyDoseTimeId) // ON DELETE SET NULL
+        assertOrphanStaysUnplannedAfterTheReturn(id)
+    }
+
+    @Test
+    fun aRemovedTimeStaysUnplannedWhenRemindersAreTurnedOffAndOnWhileTheDoseIsDisplaced() = runBlocking {
+        val id = displaceTheMorningDose()
+        update(id, form(1200)) // remove first
+        update(id, form(1200).copy(remindersEnabled = false))
+        update(id, form(1200)) // reminders on again while displaced
+        assertOrphanStaysUnplannedAfterTheReturn(id)
+    }
+
+    @Test
+    fun aTimeRemovedAfterRemindersWereToggledWhileDisplacedStaysUnplannedAfterTheReturn() = runBlocking {
+        val id = displaceTheMorningDose()
+        update(id, form(480, 1200).copy(remindersEnabled = false))
+        update(id, form(480, 1200))
+        update(id, form(1200)) // then remove 08:00
+        assertOrphanStaysUnplannedAfterTheReturn(id)
+    }
+
+    @Test
+    fun aRemovedTimeWithRemindersOffWhileDisplacedStaysUnplannedWhenTheyAreTurnedOnAfterTheReturn() = runBlocking {
+        val id = displaceTheMorningDose()
+        update(id, form(480, 1200).copy(remindersEnabled = false))
+        update(id, form(1200).copy(remindersEnabled = false))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        val eight = slot(id, "2026-12-04", 480)!!
+        val unplanned = plan(eight.id)
+        assertEquals(ReminderState.PROCESSED, unplanned!!.state) // the expired plan of the displaced dose
+        update(id, form(1200)) // reminders on after the return
+        assertEquals(unplanned, plan(eight.id)) // turning reminders on re-arms nothing for the orphan
+    }
+
+    /** Control: the time is kept, so the displaced dose returns and is planned again exactly once. */
+    @Test
+    fun aKeptTimeOfADisplacedDoseIsPlannedAgainExactlyOnce() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eight = slot(id, "2026-12-04", 480)!!
+        update(id, form(480, 1200)) // saving with the time kept changes nothing for it
+        assertEquals(timeId(id, 480), slot(id, "2026-12-04", 480)!!.dailyDoseTimeId)
+
+        clock.zoneId = zone
+        assertEquals(1, reconciler.reconcileAll().replannedPlans)
+        assertEquals(eight.copy(zoneDisplaced = false, scheduledAt = local("2026-12-04T08:00").toEpochMilli()), slot(id, "2026-12-04", 480))
+        assertEquals(
+            DoseReminderEntity(eight.id, ReminderKind.SCHEDULED, local("2026-12-04T08:00").toEpochMilli(), 2, ReminderState.PENDING),
+            plan(eight.id),
+        )
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${eight.id}"))
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(2L, plan(eight.id)!!.planRevision)
+    }
+
+    /** Control: reminders turned off and on again while the dose is displaced, time kept: planned once on return. */
+    @Test
+    fun aKeptTimeIsPlannedExactlyOnceAfterRemindersWereToggledWhileDisplaced() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eight = slot(id, "2026-12-04", 480)!!
+        update(id, form(480, 1200).copy(remindersEnabled = false))
+        update(id, form(480, 1200))
+        val revisionWhileDisplaced = plan(eight.id)!!.planRevision
+
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        reconciler.reconcileAll()
+        val after = plan(eight.id)!!
+        assertEquals(ReminderState.PENDING, after.state)
+        assertEquals(local("2026-12-04T08:00").toEpochMilli(), after.dueAt)
+        assertEquals(1L, after.planRevision - revisionWhileDisplaced)
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${eight.id}"))
+    }
+
+    // ---- A re-linked orphan is an ordinary dose of a kept time (DESIGN.md 4.4, orphan rule) ---------------------
+
+    private suspend fun assertTwentyPlannedOnce(id: Long) {
+        val twenty = slot(id, "2026-12-04", 1200)!!
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${twenty.id}"))
+        assertEquals(ReminderState.PENDING, plan(twenty.id)!!.state)
+        assertEquals(local("2026-12-04T20:00").toEpochMilli(), plan(twenty.id)!!.dueAt)
+    }
+
+    private suspend fun assertOneDosePerSlot(id: Long) {
+        assertEquals(
+            0L,
+            count(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM doses WHERE item_id = $id GROUP BY original_date, minute_of_day HAVING COUNT(*) > 1)",
+            ),
+        )
+    }
+
+    private suspend fun assertEightPlannedOnceAfterRelink(id: Long, eightId: Long) {
+        val eight = slot(id, "2026-12-04", 480)!!
+        assertEquals(eightId, eight.id)
+        assertEquals(timeId(id, 480), eight.dailyDoseTimeId) // re-linked: an ordinary dose of a kept time
+        assertFalse(eight.zoneDisplaced)
+        assertEquals(local("2026-12-04T08:00").toEpochMilli(), eight.scheduledAt)
+        assertEquals(
+            DoseReminderEntity(eightId, ReminderKind.SCHEDULED, eight.scheduledAt, 2, ReminderState.PENDING),
+            plan(eightId),
+        )
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = $eightId"))
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE item_id = $id AND original_date = '2026-12-04' AND minute_of_day = 480"))
+        assertOneDosePerSlot(id)
+        // Later passes plan nothing again.
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(2L, plan(eightId)!!.planRevision)
+        assertTwentyPlannedOnce(id)
+    }
+
+    /** A1: displaced, removed, re-added while still displaced (slot not generated yet), then the return pass re-links it. */
+    @Test
+    fun aDoseRelinkedDuringTheReturnPassIsPlannedExactlyOnce() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eightId = slot(id, "2026-12-04", 480)!!.id
+        update(id, form(1200))
+        update(id, form(480, 1200)) // 08:00 is back, but today's slot is not generated: the dose is still an orphan
+        val still = slot(id, "2026-12-04", 480)!!
+        assertNull(still.dailyDoseTimeId)
+        assertEquals(DoseReminderEntity(eightId, ReminderKind.SCHEDULED, still.scheduledAt, 1, ReminderState.PROCESSED), plan(eightId))
+
+        clock.zoneId = zone
+        val back = reconciler.reconcileAll()
+        assertEquals(1, back.relinkedDoses)
+        assertEquals(1, back.replannedPlans)
+        assertEightPlannedOnceAfterRelink(id, eightId)
+    }
+
+    /** A2: reminders off while the time is removed, return, then re-add 08:00 with reminders on in one save. */
+    @Test
+    fun reAddingTheTimeWithRemindersOnInOneSaveArmsTheRelinkedDose() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eightId = slot(id, "2026-12-04", 480)!!.id
+        update(id, form(1200).copy(remindersEnabled = false))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        assertNull(slot(id, "2026-12-04", 480)!!.dailyDoseTimeId)
+        assertEquals(ReminderState.PROCESSED, plan(eightId)!!.state) // an orphan: nothing planned yet
+
+        update(id, form(480, 1200)) // reminders on and the time re-added in the same save
+        assertEightPlannedOnceAfterRelink(id, eightId)
+    }
+
+    /** A3: the time is re-added after the return; the relinked dose is planned although its plan was PROCESSED. */
+    @Test
+    fun reAddingTheTimeAfterTheReturnPlansTheRelinkedDose() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eightId = slot(id, "2026-12-04", 480)!!.id
+        update(id, form(1200))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        val orphan = slot(id, "2026-12-04", 480)!!
+        assertNull(orphan.dailyDoseTimeId)
+        assertEquals(ReminderState.PROCESSED, plan(eightId)!!.state)
+        assertEquals(1L, plan(eightId)!!.planRevision)
+
+        setNow("2026-12-04T07:45")
+        update(id, form(480, 1200))
+        assertEightPlannedOnceAfterRelink(id, eightId)
+    }
+
+    /**
+     * The LAST time is removed (the item is left without any schedule): the displaced dose does not move back after the
+     * return, gets no plan; re-adding the time re-links it, moves it into the future and plans it exactly once.
+     */
+    @Test
+    fun removingTheLastTimeKeepsTheDisplacedDoseInThePastAndReAddingItPlansItOnce() = runBlocking {
+        val id = create(form(480))
+        setNow("2026-12-04T07:30")
+        clock.zoneId = moscow
+        reconciler.reconcileAll()
+        val eight = slot(id, "2026-12-04", 480)!!
+        assertTrue(eight.zoneDisplaced)
+        val processed = plan(eight.id)
+        assertEquals(ReminderState.PROCESSED, processed!!.state)
+
+        update(id, form()) // no schedule left
+        val orphan = slot(id, "2026-12-04", 480)!!
+        assertNull(orphan.dailyDoseTimeId)
+        assertEquals(eight.copy(dailyDoseTimeId = null), orphan)
+        clock.zoneId = zone
+        val back = reconciler.reconcileAll()
+        assertEquals(0, back.replannedPlans)
+        assertEquals(0, back.createdPlans)
+        assertEquals(orphan, slot(id, "2026-12-04", 480)) // stored past instant and flag kept
+        assertEquals(processed, plan(eight.id))
+        assertEquals(0L, count("SELECT COUNT(*) FROM dose_reminders WHERE state = 'PENDING'"))
+
+        setNow("2026-12-04T07:45")
+        update(id, form(480))
+        assertEquals(timeId(id, 480), slot(id, "2026-12-04", 480)!!.dailyDoseTimeId)
+        assertFalse(slot(id, "2026-12-04", 480)!!.zoneDisplaced)
+        assertEquals(local("2026-12-04T08:00").toEpochMilli(), slot(id, "2026-12-04", 480)!!.scheduledAt)
+        assertEquals(
+            DoseReminderEntity(eight.id, ReminderKind.SCHEDULED, local("2026-12-04T08:00").toEpochMilli(), 2, ReminderState.PENDING),
+            plan(eight.id),
+        )
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${eight.id}"))
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE item_id = $id AND original_date = '2026-12-04' AND minute_of_day = 480"))
+        assertOneDosePerSlot(id)
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+    }
+
+    /** Control: a never-answered CANCELLED plan (reminders were off) is planned again once the dose is re-linked. */
+    @Test
+    fun aRelinkedDoseWithACancelledNeverAnsweredPlanIsPlannedAgain() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eightId = slot(id, "2026-12-04", 480)!!.id
+        exec("UPDATE dose_reminders SET state = 'CANCELLED' WHERE dose_id = $eightId")
+        update(id, form(1200))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        setNow("2026-12-04T07:45")
+        update(id, form(480, 1200))
+        assertEightPlannedOnceAfterRelink(id, eightId)
+    }
+
+    /** Control: an answered-then-undone dose keeps its cancelled plan after it is re-linked (Undo precedence). */
+    @Test
+    fun aRelinkedDoseThatWasAnsweredAndUndoneStaysUnplanned() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eightId = slot(id, "2026-12-04", 480)!!.id
+        exec("UPDATE doses SET response_revision = 2 WHERE id = $eightId") // Taken, then Undo: Pending again
+        exec("UPDATE dose_reminders SET state = 'CANCELLED', plan_revision = 2 WHERE dose_id = $eightId")
+        val cancelled = plan(eightId)
+        update(id, form(1200))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        setNow("2026-12-04T07:45")
+        update(id, form(480, 1200))
+        assertEquals(timeId(id, 480), slot(id, "2026-12-04", 480)!!.dailyDoseTimeId)
+        assertEquals(cancelled, plan(eightId))
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(cancelled, plan(eightId))
+        assertTwentyPlannedOnce(id)
+    }
+
+    /** Control: with reminders off after the re-link nothing is planned; turning them on later plans it once. */
+    @Test
+    fun aRelinkedDoseOfAnItemWithRemindersOffGetsNoPlanUntilTheyAreTurnedOn() = runBlocking {
+        val id = displaceTheMorningDose()
+        val eightId = slot(id, "2026-12-04", 480)!!.id
+        update(id, form(1200).copy(remindersEnabled = false))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        setNow("2026-12-04T07:45")
+        update(id, form(480, 1200).copy(remindersEnabled = false))
+        assertEquals(timeId(id, 480), slot(id, "2026-12-04", 480)!!.dailyDoseTimeId)
+        assertEquals(ReminderState.PROCESSED, plan(eightId)!!.state)
+        assertEquals(1L, plan(eightId)!!.planRevision)
+
+        update(id, form(480, 1200)) // reminders on: the ordinary re-arm path
+        assertEquals(ReminderState.PENDING, plan(eightId)!!.state)
+        assertEquals(2L, plan(eightId)!!.planRevision)
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = $eightId"))
+    }
+
+    // ---- A Pending orphan that was never displaced (Taken -> time removed -> Undo; DESIGN.md 4.4) -----------
+
+    private val kiritimati: ZoneId = ZoneId.of("Pacific/Kiritimati")
+
+    /** Stand-in for the step 5 Undo command: Pending again, response metadata cleared, revision advanced, plan untouched. */
+    private fun markUndone(doseId: Long) {
+        exec(
+            "UPDATE doses SET status = 'PENDING', responded_at = NULL, response_local_date = NULL, " +
+                "stock_deducted = 0, response_revision = response_revision + 1 WHERE id = $doseId",
+        )
+    }
+
+    /**
+     * Creates 20:00 and 22:00 at [createAt], answers the 20:00 dose Taken at [takenAt], removes 20:00 at [removedAt]
+     * (an answered dose survives the removal as an orphan) and undoes it at [undoneAt]: a Pending, never displaced,
+     * future orphan with response_revision 2 and a CANCELLED plan (revision 2). Returns the item id.
+     */
+    private suspend fun answerRemoveAndUndoTheEveningDose(createAt: String, takenAt: String, removedAt: String, undoneAt: String): Long {
+        setNow(createAt)
+        val id = create(form(1200, 1320))
+        val twenty = slot(id, "2026-12-04", 1200)!!
+        setNow(takenAt)
+        markTaken(twenty.id, clock.now())
+        setNow(removedAt)
+        update(id, form(1320))
+        setNow(undoneAt)
+        markUndone(twenty.id)
+        val orphan = slot(id, "2026-12-04", 1200)!!
+        assertNull(orphan.dailyDoseTimeId)
+        assertEquals(DoseStatus.PENDING, orphan.status)
+        assertFalse(orphan.zoneDisplaced)
+        assertEquals(2L, orphan.responseRevision)
+        assertTrue(orphan.scheduledAt > clock.now().toEpochMilli())
+        assertEquals(local("2026-12-04T20:00").toEpochMilli(), orphan.scheduledAt)
+        assertEquals(ReminderState.CANCELLED, plan(twenty.id)!!.state)
+        assertEquals(2L, plan(twenty.id)!!.planRevision)
+        return id
+    }
+
+    /** A zone change and the return must leave the orphan's row and plan exactly as they were, with no plan or alarm. */
+    private suspend fun assertOrphanUntouchedByTheRoundTrip(id: Long, other: ZoneId) {
+        val before = slot(id, "2026-12-04", 1200)!!
+        val planBefore = plan(before.id)
+        val twentyTwo = slot(id, "2026-12-04", 1320)!!
+
+        clock.zoneId = other
+        val away = reconciler.reconcileAll()
+        assertEquals(before, slot(id, "2026-12-04", 1200)) // same scheduled_at, zone_displaced still 0, still no link
+        assertEquals(planBefore, plan(before.id))
+        assertEquals(0, away.replannedPlans)
+        assertEquals(0L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${before.id} AND state = 'PENDING'"))
+
+        clock.zoneId = zone
+        val back = reconciler.reconcileAll()
+        assertEquals(before, slot(id, "2026-12-04", 1200))
+        assertEquals(planBefore, plan(before.id))
+        assertEquals(0, back.replannedPlans)
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${before.id}"))
+        assertEquals(0L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${before.id} AND state = 'PENDING'"))
+        assertEquals(1L, count("SELECT COUNT(*) FROM doses WHERE item_id = $id AND original_date = '2026-12-04' AND minute_of_day = 1200"))
+        // The kept 22:00 time is not affected: it still has its single PENDING plan at its time.
+        assertEquals(twentyTwo.id, slot(id, "2026-12-04", 1320)!!.id)
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${twentyTwo.id}"))
+        assertEquals(ReminderState.PENDING, plan(twentyTwo.id)!!.state)
+    }
+
+    @Test
+    fun aPendingOrphanThatWasNeverDisplacedStaysPutInAZoneChangeAndTheReturn() = runBlocking {
+        val id = answerRemoveAndUndoTheEveningDose("2026-12-04T07:00", "2026-12-04T07:10", "2026-12-04T07:15", "2026-12-04T07:20")
+        // Kiritimati (+14 h): 20:00 local on 4 December is 06:00 UTC, already past at 06:20 UTC.
+        assertOrphanUntouchedByTheRoundTrip(id, kiritimati)
+        assertTrue(slot(id, "2026-12-04", 1200)!!.scheduledAt > clock.now().toEpochMilli()) // still tonight, never Overdue
+    }
+
+    @Test
+    fun theRealisticMoscowTripLeavesAnUndoneRemovedEveningDoseAtTwentyHundred() = runBlocking {
+        // Taken at 18:20 CET, time removed, Undo, then the trip to Moscow: 20:00 Moscow (17:00 UTC) is past at 17:20 UTC.
+        val id = answerRemoveAndUndoTheEveningDose("2026-12-04T07:00", "2026-12-04T18:20", "2026-12-04T18:20", "2026-12-04T18:20")
+        assertOrphanUntouchedByTheRoundTrip(id, moscow)
+        assertEquals(local("2026-12-04T20:00").toEpochMilli(), slot(id, "2026-12-04", 1200)!!.scheduledAt)
+    }
+
+    /** Re-adding 20:00 afterwards re-links the dose; it was answered, so Undo precedence keeps its CANCELLED row and arms nothing. */
+    @Test
+    fun reAddingTheTimeAfterTheRoundTripRelinksTheUndoneDoseWithoutAnAlarm() = runBlocking {
+        val id = answerRemoveAndUndoTheEveningDose("2026-12-04T07:00", "2026-12-04T07:10", "2026-12-04T07:15", "2026-12-04T07:20")
+        assertOrphanUntouchedByTheRoundTrip(id, kiritimati)
+        val orphan = slot(id, "2026-12-04", 1200)!!
+        val cancelled = plan(orphan.id)
+
+        setNow("2026-12-04T07:45")
+        update(id, form(1200, 1320))
+        val relinked = slot(id, "2026-12-04", 1200)!!
+        assertEquals(orphan.id, relinked.id)
+        assertEquals(timeId(id, 1200), relinked.dailyDoseTimeId)
+        assertEquals(orphan.scheduledAt, relinked.scheduledAt)
+        assertFalse(relinked.zoneDisplaced)
+        assertEquals(cancelled, plan(orphan.id)) // answered and undone: no new plan, no alarm
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(cancelled, plan(orphan.id))
+        assertOneDosePerSlot(id)
+        val twentyTwo = slot(id, "2026-12-04", 1320)!!
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${twentyTwo.id}"))
+    }
+
+    /**
+     * Control for the eligible case: a never-answered, future, Pending orphan with a CANCELLED plan. The app cannot
+     * produce it (removing a time deletes its future Pending doses), so it is simulated by deleting the time row with SQL. It stays put through
+     * the round trip; re-adding the time reuses the plan row with revision + 1, exactly one PENDING plan.
+     */
+    @Test
+    fun aNeverAnsweredFutureOrphanStaysPutAndIsPlannedOnceWhenTheTimeIsReAdded() = runBlocking {
+        setNow("2026-12-04T07:00")
+        val id = create(form(1200, 1320))
+        val twenty = slot(id, "2026-12-04", 1200)!!
+        exec("DELETE FROM daily_dose_times WHERE id = ${timeId(id, 1200)}") // ON DELETE SET NULL: the dose is an orphan
+        exec("UPDATE dose_reminders SET state = 'CANCELLED' WHERE dose_id = ${twenty.id}")
+        val cancelled = plan(twenty.id)
+
+        clock.zoneId = kiritimati
+        reconciler.reconcileAll()
+        assertEquals(twenty.copy(dailyDoseTimeId = null), slot(id, "2026-12-04", 1200))
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        assertEquals(twenty.copy(dailyDoseTimeId = null), slot(id, "2026-12-04", 1200))
+        assertEquals(cancelled, plan(twenty.id))
+
+        // A re-added time re-links only slots from the new time's activation cutoff on: re-link through the planner.
+        update(id, form(1200, 1320))
+        val relinked = slot(id, "2026-12-04", 1200)!!
+        assertEquals(twenty.id, relinked.id)
+        assertEquals(timeId(id, 1200), relinked.dailyDoseTimeId)
+        assertEquals(DoseReminderEntity(twenty.id, ReminderKind.SCHEDULED, twenty.scheduledAt, 2, ReminderState.PENDING), plan(twenty.id))
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${twenty.id}"))
+        assertOneDosePerSlot(id)
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(2L, plan(twenty.id)!!.planRevision)
+    }
+
     // ---- Daylight saving transitions in Room (DESIGN.md 4.4) ------------------------------------------------
 
     private suspend fun doseOn(id: Long, date: String, minute: Int) = slot(id, date, minute)!!

@@ -46,6 +46,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1160,6 +1161,264 @@ class ReminderCoordinatorTest {
         assertEquals(2L, platform.dosePosts.single().planRevision)
     }
 
+    /** 08:00 and 20:00 at 07:00 CET; at 07:30 CET Moscow puts 08:00 into the past: the 08:00 dose is displaced. */
+    private fun displaceTheMorningDose(): Long {
+        val id = create(form(480, 1200))
+        setNow("2026-12-04T07:30")
+        clock.zoneId = moscow
+        scheduleSync()
+        val eight = dose(id, "2026-12-04", 480)
+        assertTrue(eight.zoneDisplaced)
+        assertEquals(ReminderState.PROCESSED, plan(eight)!!.state)
+        assertTrue(platform.armedFor(eight.id).isEmpty())
+        return id
+    }
+
+    private fun assertNoPlanOrAlarmForTheOrphanAfterTheReturn(id: Long) {
+        val eight = dose(id, "2026-12-04", 480)
+        val planBefore = plan(eight)
+        assertNull(eight.dailyDoseTimeId)
+        clock.zoneId = zone
+        scheduleSync()
+        scheduleSync()
+        // The dose of the removed time does not return to the future: it keeps its stored past instant and flag ...
+        assertEquals(eight, reload(eight))
+        assertTrue(reload(eight)!!.scheduledAt < clock.now().toEpochMilli())
+        // ... and gets no plan and no alarm.
+        assertEquals(planBefore, plan(eight)) // still PROCESSED/CANCELLED at its old revision
+        assertTrue(platform.armedFor(eight.id).isEmpty())
+        // The kept 20:00 dose keeps exactly one armed alarm.
+        assertEquals(1, platform.armedFor(dose(id, "2026-12-04", 1200).id).size)
+    }
+
+    /** The removed 08:00 time of a displaced dose: after the return no plan, no alarm; 20:00 stays armed. */
+    @Test
+    fun aRemovedTimeOfADisplacedDoseIsNotPlannedOrArmedAfterTheReturn() {
+        val id = displaceTheMorningDose()
+        update(id, form(1200))
+        assertNoPlanOrAlarmForTheOrphanAfterTheReturn(id)
+    }
+
+    @Test
+    fun aRemovedTimeStaysUnarmedWhenRemindersAreTurnedOffAndOnWhileDisplaced() {
+        val id = displaceTheMorningDose()
+        update(id, form(1200))
+        update(id, form(1200, reminders = false))
+        assertTrue(platform.armed.isEmpty())
+        update(id, form(1200))
+        assertNoPlanOrAlarmForTheOrphanAfterTheReturn(id)
+    }
+
+    /** The other order: reminders are toggled while displaced first, the time is removed afterwards. */
+    @Test
+    fun aTimeRemovedAfterTheTogglesWhileDisplacedIsNotArmedAfterTheReturn() {
+        val id = displaceTheMorningDose()
+        update(id, form(480, 1200, reminders = false))
+        update(id, form(480, 1200))
+        update(id, form(1200))
+        assertNoPlanOrAlarmForTheOrphanAfterTheReturn(id)
+    }
+
+    /** Control: the time is kept, so the displaced dose is planned and armed again exactly once after the return. */
+    @Test
+    fun aKeptTimeOfADisplacedDoseIsArmedAgainExactlyOnceAfterTheReturn() {
+        val id = displaceTheMorningDose()
+        update(id, form(480, 1200, reminders = false))
+        update(id, form(480, 1200))
+        val eight = dose(id, "2026-12-04", 480)
+        clock.zoneId = zone
+        scheduleSync()
+        scheduleSync()
+        assertEquals(mapOf(2L to local("2026-12-04T08:00")), platform.armedFor(eight.id))
+        assertEquals(
+            DoseReminderEntity(eight.id, ReminderKind.SCHEDULED, local("2026-12-04T08:00").toEpochMilli(), 2, ReminderState.PENDING),
+            plan(eight),
+        )
+    }
+
+    /** A re-linked orphan is an ordinary dose of a kept time: one new plan and one armed alarm; 20:00 stays armed once. */
+    private fun assertRelinkedEightIsArmedOnce(id: Long, eightId: Long) {
+        val eight = dose(id, "2026-12-04", 480)
+        assertEquals(eightId, eight.id)
+        assertNotNull(eight.dailyDoseTimeId)
+        assertFalse(eight.zoneDisplaced)
+        assertEquals(local("2026-12-04T08:00").toEpochMilli(), eight.scheduledAt)
+        assertEquals(
+            DoseReminderEntity(eight.id, ReminderKind.SCHEDULED, eight.scheduledAt, 2, ReminderState.PENDING),
+            plan(eight),
+        )
+        scheduleSync()
+        scheduleSync()
+        assertEquals(mapOf(2L to local("2026-12-04T08:00")), platform.armedFor(eight.id))
+        assertEquals(2L, plan(eight)!!.planRevision)
+        assertEquals(1, platform.armedFor(dose(id, "2026-12-04", 1200).id).size)
+    }
+
+    /** A1: removed, re-added while still displaced, re-linked by the return pass: planned and armed once. */
+    @Test
+    fun aDoseRelinkedDuringTheReturnPassIsArmedExactlyOnce() {
+        val id = displaceTheMorningDose()
+        val eight = dose(id, "2026-12-04", 480)
+        update(id, form(1200))
+        update(id, form(480, 1200))
+        assertNull(dose(id, "2026-12-04", 480).dailyDoseTimeId)
+        clock.zoneId = zone
+        scheduleSync()
+        assertRelinkedEightIsArmedOnce(id, eight.id)
+    }
+
+    /** A2: reminders off at removal, return, then the time is re-added with reminders on in one save. */
+    @Test
+    fun reAddingTheTimeWithRemindersOnInOneSaveArmsTheDose() {
+        val id = displaceTheMorningDose()
+        val eight = dose(id, "2026-12-04", 480)
+        update(id, form(1200, reminders = false))
+        clock.zoneId = zone
+        scheduleSync()
+        assertTrue(platform.armedFor(eight.id).isEmpty())
+        update(id, form(480, 1200))
+        assertRelinkedEightIsArmedOnce(id, eight.id)
+    }
+
+    /** The last time is removed while displaced: no move, no plan, no alarm after the return; re-adding arms it once. */
+    @Test
+    fun removingTheLastTimeLeavesTheDisplacedDosePastAndReAddingItArmsOnce() {
+        val id = create(form(480))
+        setNow("2026-12-04T07:30")
+        clock.zoneId = moscow
+        scheduleSync()
+        val eight = dose(id, "2026-12-04", 480)
+        assertTrue(eight.zoneDisplaced)
+        update(id, form())
+        assertTrue(platform.armed.isEmpty())
+        val before = dose(id, "2026-12-04", 480)
+        val planBefore = plan(eight)
+        val armsBefore = platform.armHistory.size
+
+        clock.zoneId = zone
+        scheduleSync()
+        scheduleSync()
+        assertEquals(before, reload(eight))
+        assertEquals(planBefore, plan(eight))
+        assertFalse(platform.everArmed(eight.id, armsBefore))
+        assertTrue(platform.armed.isEmpty())
+
+        setNow("2026-12-04T07:45")
+        update(id, form(480))
+        val after = reload(eight)!!
+        assertEquals(local("2026-12-04T08:00").toEpochMilli(), after.scheduledAt)
+        assertFalse(after.zoneDisplaced)
+        assertEquals(
+            DoseReminderEntity(eight.id, ReminderKind.SCHEDULED, after.scheduledAt, 2, ReminderState.PENDING),
+            plan(eight),
+        )
+        scheduleSync()
+        assertEquals(mapOf(2L to local("2026-12-04T08:00")), platform.armedFor(eight.id))
+        assertEquals(1, runBlocking { db.doseDao().getDoses(id).count { it.originalDate == "2026-12-04" && it.minuteOfDay == 480 } })
+    }
+
+    /** A3: the time is re-added after the return: the re-linked dose gets its 08:00 alarm. */
+    @Test
+    fun reAddingTheTimeAfterTheReturnArmsTheDose() {
+        val id = displaceTheMorningDose()
+        val eight = dose(id, "2026-12-04", 480)
+        update(id, form(1200))
+        clock.zoneId = zone
+        scheduleSync()
+        assertTrue(platform.armedFor(eight.id).isEmpty()) // still an orphan: no alarm
+        setNow("2026-12-04T07:45")
+        update(id, form(480, 1200))
+        assertRelinkedEightIsArmedOnce(id, eight.id)
+    }
+
+    // ---- A Pending orphan that was never displaced (Taken -> time removed -> Undo; DESIGN.md 4.4, 6) ----------------
+
+    private val kiritimati: ZoneId = ZoneId.of("Pacific/Kiritimati")
+
+    /**
+     * 20:00 and 22:00 created at 07:00 CET; the 20:00 dose is answered Taken at [takenAt], the 20:00 time is removed
+     * at [removedAt] (the answered dose survives as an orphan) and Undo runs at [undoneAt]: Pending, never displaced,
+     * future, no link, CANCELLED plan, no alarm. Returns the item id.
+     */
+    private fun answerRemoveAndUndoTheEveningDose(takenAt: String, removedAt: String, undoneAt: String): Long {
+        setNow("2026-12-04T07:00")
+        val id = create(form(1200, 1320))
+        val twenty = dose(id, "2026-12-04", 1200)
+        setNow(takenAt)
+        assertEquals(DoseCommandResult.APPLIED, perform(twenty, DoseAction.TAKEN))
+        setNow(removedAt)
+        update(id, form(1320))
+        setNow(undoneAt)
+        assertEquals(DoseCommandResult.APPLIED, perform(twenty, DoseAction.UNDO))
+        val orphan = reload(twenty)!!
+        assertNull(orphan.dailyDoseTimeId)
+        assertEquals(DoseStatus.PENDING, orphan.status)
+        assertFalse(orphan.zoneDisplaced)
+        assertEquals(local("2026-12-04T20:00").toEpochMilli(), orphan.scheduledAt)
+        assertEquals(ReminderState.CANCELLED, plan(orphan)!!.state)
+        assertTrue(platform.armedFor(orphan.id).isEmpty())
+        return id
+    }
+
+    /** A zone change and the return leave the orphan's row and plan as they were: no plan change, no alarm. */
+    private fun assertOrphanUntouchedByTheRoundTrip(id: Long, other: ZoneId) {
+        val before = dose(id, "2026-12-04", 1200)
+        val planBefore = plan(before)
+        val armsBefore = platform.armHistory.size
+        val twentyTwo = dose(id, "2026-12-04", 1320)
+
+        clock.zoneId = other
+        scheduleSync()
+        assertEquals(before, reload(before)) // same scheduled_at, zone_displaced still 0
+        assertEquals(planBefore, plan(before))
+        assertTrue(platform.armedFor(before.id).isEmpty())
+
+        clock.zoneId = zone
+        scheduleSync()
+        scheduleSync()
+        assertEquals(before, reload(before))
+        assertEquals(planBefore, plan(before))
+        assertTrue(platform.armedFor(before.id).isEmpty())
+        assertFalse(platform.everArmed(before.id, armsBefore))
+        assertEquals(local("2026-12-04T22:00").toEpochMilli(), reload(twentyTwo)!!.scheduledAt)
+        assertEquals(1, platform.armedFor(twentyTwo.id).size) // the kept 22:00 time stays armed once
+    }
+
+    @Test
+    fun aPendingOrphanThatWasNeverDisplacedGetsNoPlanOrAlarmInAZoneChangeAndTheReturn() {
+        val id = answerRemoveAndUndoTheEveningDose("2026-12-04T07:10", "2026-12-04T07:15", "2026-12-04T07:20")
+        assertOrphanUntouchedByTheRoundTrip(id, kiritimati) // 20:00 there (06:00 UTC) is past at 06:20 UTC
+    }
+
+    @Test
+    fun theRealisticMoscowTripLeavesAnUndoneRemovedEveningDoseAtTwentyHundred() {
+        val id = answerRemoveAndUndoTheEveningDose("2026-12-04T18:20", "2026-12-04T18:20", "2026-12-04T18:20")
+        assertOrphanUntouchedByTheRoundTrip(id, moscow) // 20:00 Moscow (17:00 UTC) is past at 17:20 UTC
+    }
+
+    /** Re-adding 20:00 re-links the dose, but it was answered: Undo precedence keeps the CANCELLED plan and arms nothing. */
+    @Test
+    fun reAddingTheTimeAfterTheRoundTripRelinksTheUndoneDoseWithoutAnAlarm() {
+        val id = answerRemoveAndUndoTheEveningDose("2026-12-04T07:10", "2026-12-04T07:15", "2026-12-04T07:20")
+        assertOrphanUntouchedByTheRoundTrip(id, kiritimati)
+        val orphan = dose(id, "2026-12-04", 1200)
+        val cancelled = plan(orphan)
+        val armsBefore = platform.armHistory.size
+
+        setNow("2026-12-04T07:45")
+        update(id, form(1200, 1320))
+        scheduleSync()
+        val relinked = reload(orphan)!!
+        assertNotNull(relinked.dailyDoseTimeId)
+        assertEquals(orphan.scheduledAt, relinked.scheduledAt)
+        assertFalse(relinked.zoneDisplaced)
+        assertEquals(cancelled, plan(relinked))
+        assertFalse(platform.everArmed(orphan.id, armsBefore))
+        assertTrue(platform.armedFor(orphan.id).isEmpty())
+        assertEquals(1, runBlocking { db.doseDao().getDoses(id).count { it.originalDate == "2026-12-04" && it.minuteOfDay == 1200 } })
+        assertEquals(1, platform.armedFor(dose(id, "2026-12-04", 1320).id).size)
+    }
+
     /**
      * Accepted trade-off (DESIGN.md section 4.4): a delivered but unanswered reminder whose displaced dose a later zone
      * change moves back into the future gets exactly one new reminder, which replaces the earlier notification (same
@@ -1310,6 +1569,9 @@ class ReminderCoordinatorTest {
         update(offItem, form(600, name = "Off", reminders = false))
         update(unscheduledItem, form(name = "Unscheduled"))
         val before = listOf(answered, undone, off, unscheduled).associate { it.id to plan(it) }
+        val unscheduledBefore = reload(unscheduled)!!
+        assertTrue(unscheduledBefore.zoneDisplaced)
+        assertNull(unscheduledBefore.dailyDoseTimeId) // the removed (last) time left an orphan
         val armsBefore = platform.armHistory.size
 
         clock.zoneId = zone
@@ -1322,9 +1584,10 @@ class ReminderCoordinatorTest {
 
         assertEquals(DoseStatus.TAKEN, reload(answered)!!.status)
         assertEquals(DoseStatus.PENDING, reload(undone)!!.status)
-        // The undone and unscheduled doses are Pending and back in the future, still without a reminder.
+        // The undone dose (time kept) is Pending and back in the future, still without a reminder. The dose of the
+        // removed last time does not move: it keeps its stored past instant and flag (DESIGN.md section 4.4).
         assertEquals(local("2026-12-04T10:00").toEpochMilli(), reload(undone)!!.scheduledAt)
-        assertEquals(local("2026-12-04T10:00").toEpochMilli(), reload(unscheduled)!!.scheduledAt)
+        assertEquals(unscheduledBefore, reload(unscheduled))
         for (d in listOf(answered, undone, off, unscheduled)) {
             assertEquals(before[d.id], plan(d))
             assertFalse(platform.everArmed(d.id, armsBefore))
