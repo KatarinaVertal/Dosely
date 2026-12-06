@@ -361,6 +361,29 @@ class TodayUiTest {
         assertActions(friday, DoseAction.TAKEN, DoseAction.SKIP, DoseAction.REMIND_LATER)
     }
 
+    // Step 8 (DESIGN.md section 4.4, finding for step 8): a zone change while Today stays open and the local date does
+    // not change still reconciles the reminder plans, not only the projection. No resume or sync call is made here.
+    @Test
+    fun aZoneChangeWithoutADateChangeReconcilesRemindersWhileTodayStaysOpen() {
+        val id = seed("Vitamin D", 600, 1200)
+        val ten = dose(id, "2026-12-04", 600).id
+        val twenty = dose(id, "2026-12-04", 1200).id
+        fun plan(doseId: Long) = runBlocking { databaseRule.db.doseDao().getReminder(doseId) }
+        setNow("2026-12-04T08:05")
+        launch()
+        waitForText("Friday, 4 December")
+        waitForStatus(ten, "Pending")
+
+        val moscow = ZoneId.of("Europe/Moscow") // 10:05 there, still Friday 4 December
+        clock.zoneId = moscow
+        waitFor { plan(ten)?.state == ReminderState.PROCESSED }
+        waitFor { plan(twenty)?.dueAt == local("2026-12-04T20:00", moscow).toEpochMilli() }
+        assertEquals(ReminderState.PENDING, plan(twenty)!!.state)
+        assertEquals(local("2026-12-04T10:00", moscow).toEpochMilli(), dose(id, "2026-12-04", 600).scheduledAt)
+        composeRule.onNodeWithText("Friday, 4 December").assertIsDisplayed()
+        waitForStatus(ten, "Overdue")
+    }
+
     // ---- Empty state -------------------------------------------------------------------------------------------
 
     @Test

@@ -24,6 +24,12 @@ data class PlannedOccurrence(
     val scheduledAt: Instant,
 )
 
+/** Result of [DosePlanner.reResolve]: the occurrence's new instant and its new `zone_displaced` flag. */
+data class ZoneResolution(
+    val scheduledAt: Instant,
+    val zoneDisplaced: Boolean,
+)
+
 /**
  * Occurrence planning rules from DESIGN.md section 4.4. Pure functions with explicit time and zone inputs, so
  * they can be tested with a fake clock and zone provider. Reconstructs occurrences only; reminder delivery is
@@ -88,13 +94,31 @@ object DosePlanner {
     fun isElapsed(scheduledAt: Long, now: Instant): Boolean = scheduledAt <= now.toEpochMilli()
 
     /**
-     * Re-resolution after a zone change (DESIGN.md section 4.4): a pending occurrence that has not yet elapsed
-     * follows its saved wall-clock time in the current [zone]. Returns the new instant, or null when the stored
-     * instant stays (already elapsed, or unchanged).
+     * Re-resolution of a Pending occurrence after a zone change (DESIGN.md section 4.4, decision on `zone_displaced`).
+     * Returns the new instant and displacement flag, or null when the stored instant and flag stay.
+     *
+     * - Not yet elapsed: follows its wall-clock time in [zone]. If the new instant has already passed, the zone change
+     *   displaced it into the past and the result is flagged [ZoneResolution.zoneDisplaced].
+     * - Elapsed and not displaced ([zoneDisplaced] false): keeps its stored instant, so a dose that was Overdue before a
+     *   zone change stays Overdue after any number of zone changes.
+     * - Elapsed and displaced: returns to its re-resolved time once that is in the future again (flag cleared);
+     *   while the re-resolved time is still past it keeps its stored instant and its flag.
      */
-    fun reResolve(originalDate: LocalDate, minuteOfDay: Int, storedScheduledAt: Long, now: Instant, zone: ZoneId): Instant? {
-        if (isElapsed(storedScheduledAt, now)) return null
+    fun reResolve(
+        originalDate: LocalDate,
+        minuteOfDay: Int,
+        storedScheduledAt: Long,
+        zoneDisplaced: Boolean,
+        now: Instant,
+        zone: ZoneId,
+    ): ZoneResolution? {
         val resolved = resolve(originalDate, minuteOfDay, zone)
-        return resolved.takeIf { it.toEpochMilli() != storedScheduledAt }
+        val resolvedMs = resolved.toEpochMilli()
+        if (!isElapsed(storedScheduledAt, now)) {
+            if (resolvedMs == storedScheduledAt) return null
+            return ZoneResolution(resolved, zoneDisplaced = isElapsed(resolvedMs, now))
+        }
+        if (!zoneDisplaced || isElapsed(resolvedMs, now)) return null
+        return ZoneResolution(resolved, zoneDisplaced = false)
     }
 }

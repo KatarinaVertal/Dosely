@@ -114,17 +114,66 @@ class DosePlannerTest {
         val clock = FakeClock(at("2026-12-04T10:00"), zone)
         val stored = DosePlanner.resolve(LocalDate.parse("2026-12-04"), 1200, zone).toEpochMilli() // 20:00 CET
         clock.zone = ZoneId.of("America/New_York")
-        val moved = DosePlanner.reResolve(LocalDate.parse("2026-12-04"), 1200, stored, clock.now(), clock.zone())
-        assertEquals(at("2026-12-04T20:00", ZoneId.of("America/New_York")), moved)
+        val moved = DosePlanner.reResolve(LocalDate.parse("2026-12-04"), 1200, stored, false, clock.now(), clock.zone())
+        assertEquals(ZoneResolution(at("2026-12-04T20:00", ZoneId.of("America/New_York")), zoneDisplaced = false), moved)
     }
 
     @Test
     fun zoneChangeLeavesElapsedOccurrencesAndUnchangedOnesAlone() {
         val now = at("2026-12-04T10:00")
         val elapsed = DosePlanner.resolve(LocalDate.parse("2026-12-04"), 480, zone).toEpochMilli()
-        assertNull(DosePlanner.reResolve(LocalDate.parse("2026-12-04"), 480, elapsed, now, ZoneOffset.UTC))
+        assertNull(DosePlanner.reResolve(LocalDate.parse("2026-12-04"), 480, elapsed, false, now, ZoneOffset.UTC))
         val future = DosePlanner.resolve(LocalDate.parse("2026-12-04"), 1200, zone).toEpochMilli()
-        assertNull(DosePlanner.reResolve(LocalDate.parse("2026-12-04"), 1200, future, now, zone))
+        assertNull(DosePlanner.reResolve(LocalDate.parse("2026-12-04"), 1200, future, false, now, zone))
+    }
+
+    // ---- Step 8: zone_displaced (DESIGN.md section 4.4) ---------------------------------------------------------
+
+    private val date = LocalDate.parse("2026-12-04")
+    private val moscow = ZoneId.of("Europe/Moscow")
+    private val dubai = ZoneId.of("Asia/Dubai")
+    private val london = ZoneId.of("Europe/London")
+
+    @Test
+    fun aZoneChangeThatMovesAFutureOccurrenceIntoThePastDisplacesItAndTheReturnClearsTheFlag() {
+        val now = at("2026-12-04T08:05") // 07:05 UTC
+        val stored = DosePlanner.resolve(date, 600, zone).toEpochMilli() // 10:00 CET = 09:00 UTC, future
+
+        // Eastward: 10:00 Moscow is 07:00 UTC, already past. It follows its wall-clock time and is displaced.
+        val east = DosePlanner.reResolve(date, 600, stored, false, now, moscow)!!
+        assertEquals(ZoneResolution(at("2026-12-04T10:00", moscow), zoneDisplaced = true), east)
+
+        // Back home: the displaced occurrence returns to its original time and the flag is cleared.
+        assertEquals(
+            ZoneResolution(at("2026-12-04T10:00"), zoneDisplaced = false),
+            DosePlanner.reResolve(date, 600, east.scheduledAt.toEpochMilli(), true, now, zone),
+        )
+    }
+
+    @Test
+    fun aDisplacedOccurrenceStaysInThePastUntilAZoneMovesItIntoTheFuture() {
+        val now = at("2026-12-04T08:05")
+        val stored = DosePlanner.resolve(date, 600, zone).toEpochMilli()
+        val inB = DosePlanner.reResolve(date, 600, stored, false, now, moscow)!!
+        assertTrue(inB.zoneDisplaced)
+        val bMs = inB.scheduledAt.toEpochMilli()
+
+        // A -> B -> C -> A: still past in Dubai (10:00 there is 06:00 UTC): instant and flag stay; returns in A.
+        assertNull(DosePlanner.reResolve(date, 600, bMs, true, now, dubai))
+        assertEquals(ZoneResolution(at("2026-12-04T10:00"), false), DosePlanner.reResolve(date, 600, bMs, true, now, zone))
+
+        // A -> B -> C: London puts 10:00 at 10:00 UTC, in the future, so it returns already in C.
+        assertEquals(ZoneResolution(at("2026-12-04T10:00", london), false), DosePlanner.reResolve(date, 600, bMs, true, now, london))
+    }
+
+    @Test
+    fun anOccurrenceOverdueBeforeTheZoneChangeIsNeverMovedIntoTheFuture() {
+        val now = at("2026-12-04T10:00")
+        val overdue = DosePlanner.resolve(date, 480, zone).toEpochMilli() // 08:00 CET, already past
+        // Not displaced: it keeps its stored instant in every zone, even where 08:00 local is still in the future.
+        for (z in listOf(moscow, london, ZoneId.of("America/New_York"), zone)) {
+            assertNull(DosePlanner.reResolve(date, 480, overdue, false, now, z))
+        }
     }
 
     // After a zone change the planning dates follow the new zone's calendar.

@@ -44,8 +44,9 @@ interface DoseDao {
     @Query("UPDATE doses SET daily_dose_time_id = :dailyTimeId WHERE id = :doseId")
     suspend fun relinkDose(doseId: Long, dailyTimeId: Long)
 
-    @Query("UPDATE doses SET scheduled_at = :scheduledAt WHERE id = :doseId")
-    suspend fun updateScheduledAt(doseId: Long, scheduledAt: Long)
+    /** Zone change re-resolution: the new instant and `zone_displaced` flag, written together (DESIGN.md 4.4). */
+    @Query("UPDATE doses SET scheduled_at = :scheduledAt, zone_displaced = :zoneDisplaced WHERE id = :doseId")
+    suspend fun updateZoneResolution(doseId: Long, scheduledAt: Long, zoneDisplaced: Boolean)
 
     /**
      * Removes the item's future pending occurrences of the given wall-clock times. Elapsed (scheduled_at <= now)
@@ -96,6 +97,17 @@ interface DoseDao {
             "plan_revision = plan_revision + 1 WHERE dose_id = :doseId",
     )
     suspend fun rescheduleReminder(doseId: Long, dueAt: Long)
+
+    /**
+     * Zone change: a pending SCHEDULED plan whose re-resolved time [dueAt] has already passed expires without being
+     * delivered (DESIGN.md section 4.4). Like a delivery blocked by Android it becomes PROCESSED with its revision
+     * unchanged, so a late callback of its alarm is stale. Schema v1 has no separate expired state.
+     */
+    @Query(
+        "UPDATE dose_reminders SET state = 'PROCESSED', due_at = :dueAt " +
+            "WHERE dose_id = :doseId AND kind = 'SCHEDULED' AND state = 'PENDING'",
+    )
+    suspend fun expireScheduledReminder(doseId: Long, dueAt: Long): Int
 
     /** Writes a dose response or its Undo (DESIGN.md section 6); runs inside the dose command transaction. */
     @Update

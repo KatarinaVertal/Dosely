@@ -13,6 +13,7 @@ import com.dosely.app.FakeTimeProvider
 import com.dosely.app.RecordingReminderPlatform
 import com.dosely.app.data.DoseCommandResult
 import com.dosely.app.data.DoseEntity
+import com.dosely.app.data.DoseReminderEntity
 import com.dosely.app.data.DoseRepository
 import com.dosely.app.data.DoseStatus
 import com.dosely.app.data.DoselyDatabase
@@ -1069,5 +1070,268 @@ class ReminderCoordinatorTest {
             setOf(LocalDateTime.parse("2026-12-05T08:00").atZone(ZoneId.of("Europe/Moscow")).toInstant()),
             platform.armedFor(dose(id, "2026-12-05", 480).id).values.toSet(),
         )
+    }
+
+    // ---- Step 8: zone change reconciliation (DESIGN.md section 4.4) -----------------------------------------------
+
+    private val moscow: ZoneId = ZoneId.of("Europe/Moscow")
+
+    private fun scheduleSync() = assertTrue(runBlocking { container.scheduleSync.run() })
+
+    /**
+     * Same local date (Friday 4 December in both zones). The 10:00 reminder, now 08:00 Bratislava time and passed,
+     * expires: PROCESSED, its alarm cancelled, never posted, and a late callback of its alarm is stale. The snooze
+     * set at 08:00 still fires at its original absolute instant.
+     */
+    @Test
+    fun aZoneChangeWithoutADateChangeExpiresAPassedReminderAndDeliversTheSnoozeAtItsInstant() {
+        val id = create(form(480, 600))
+        val eight = dose(id, "2026-12-04", 480)
+        val ten = dose(id, "2026-12-04", 600)
+        setNow("2026-12-04T08:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(eight))
+        assertEquals(DoseCommandResult.APPLIED, perform(eight, DoseAction.REMIND_LATER))
+        val snooze = plan(eight)!!
+        val snoozeDue = local("2026-12-04T08:15")
+        assertEquals(snoozeDue.toEpochMilli(), snooze.dueAt)
+        setNow("2026-12-04T08:05")
+
+        clock.zoneId = moscow
+        assertEquals(LocalDate.parse("2026-12-04"), LocalDate.ofInstant(clock.now(), moscow))
+        scheduleSync()
+
+        assertEquals(
+            DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, local("2026-12-04T10:00", moscow).toEpochMilli(), 1, ReminderState.PROCESSED),
+            plan(ten),
+        )
+        assertTrue(platform.cancelledAlarms.contains(ten.id to 1L))
+        assertTrue(platform.armedFor(ten.id).isEmpty())
+        assertTrue(cancellations().none { it.platformKey == PlatformKeys.alarm(ten.id, 1) }) // cleared after success
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(ten.id, 1) })
+        assertEquals(snooze, plan(eight))
+        assertEquals(mapOf(snooze.planRevision to snoozeDue), platform.armedFor(eight.id))
+
+        // The snooze is delivered at its original instant; the expired reminder never is.
+        clock.instant = snoozeDue
+        assertEquals(ReminderDelivery.POSTED, deliver(eight))
+        assertEquals(snooze.planRevision, platform.dosePosts.last().planRevision)
+        scheduleSync()
+        assertTrue(platform.dosePosts.none { it.doseId == ten.id })
+        assertTrue(platform.armedFor(ten.id).isEmpty())
+    }
+
+    /**
+     * Round trip: the plan expires in Moscow; after the return it is PENDING again with a higher revision and an armed
+     * alarm, while a callback or a notification action carrying the old revision is rejected.
+     */
+    @Test
+    fun aRoundTripPlansTheExpiredReminderAgainAndRejectsTheOldRevision() {
+        val id = create(form(600))
+        val ten = dose(id, "2026-12-04", 600)
+        assertEquals(mapOf(1L to local("2026-12-04T10:00")), platform.armedFor(ten.id))
+        setNow("2026-12-04T08:05")
+        clock.zoneId = moscow
+        scheduleSync()
+        assertEquals(ReminderState.PROCESSED, plan(ten)!!.state)
+        assertTrue(platform.armedFor(ten.id).isEmpty())
+
+        clock.zoneId = zone
+        scheduleSync()
+        val replanned = plan(ten)!!
+        assertEquals(
+            DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, local("2026-12-04T10:00").toEpochMilli(), 2, ReminderState.PENDING),
+            replanned,
+        )
+        assertEquals(mapOf(2L to local("2026-12-04T10:00")), platform.armedFor(ten.id))
+
+        // The old revision is stale for alarm callbacks and notification actions.
+        assertEquals(ReminderDelivery.STALE, runBlocking { container.reminderCoordinator.deliverReminder(ten.id, 1) })
+        assertEquals(
+            DoseCommandResult.STALE,
+            runBlocking { container.notificationActions.handle(ten.id, DoseAction.TAKEN, 0, 1) },
+        )
+        assertEquals(DoseStatus.PENDING, reload(ten)!!.status)
+        assertEquals(replanned, plan(ten))
+        assertTrue(platform.dosePosts.isEmpty())
+
+        // The new plan delivers once at 10:00 with its own revision.
+        setNow("2026-12-04T10:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(ten))
+        assertEquals(2L, platform.dosePosts.single().planRevision)
+    }
+
+    /**
+     * Accepted trade-off (DESIGN.md section 4.4): a delivered but unanswered reminder whose displaced dose a later zone
+     * change moves back into the future gets exactly one new reminder, which replaces the earlier notification (same
+     * identity). A delivery can precede the dose time by up to [ReminderCoordinator.EARLY_TOLERANCE_MS], so the dose
+     * is still in the future when the eastward change displaces it. A dose delivered on time and left Overdue is never
+     * displaced, so a westward change does not plan it again.
+     */
+    @Test
+    fun aDeliveredUnansweredDoseMovedBackIntoTheFutureGetsOneNewReminderThatReplacesTheOldNotification() {
+        val id = create(form(480, 600))
+        val eight = dose(id, "2026-12-04", 480)
+        val d = dose(id, "2026-12-04", 600)
+
+        // The 08:00 reminder is delivered on time and left unanswered: Overdue, not displaced.
+        setNow("2026-12-04T08:00")
+        assertEquals(ReminderDelivery.POSTED, deliver(eight))
+
+        // The 10:00 reminder arrives 30 s early; the dose is still in the future.
+        clock.instant = local("2026-12-04T09:59:30")
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+        val first = platform.dosePosts.last()
+        assertEquals(d.id, first.doseId)
+
+        // Eastward to Moscow: 10:00 there has passed, so the dose is displaced; its plan is already PROCESSED.
+        clock.instant = local("2026-12-04T09:59:40")
+        clock.zoneId = moscow
+        scheduleSync()
+        assertTrue(reload(d)!!.zoneDisplaced)
+        assertEquals(1L, plan(d)!!.planRevision)
+        assertEquals(ReminderState.PROCESSED, plan(d)!!.state)
+
+        // Back home: the displaced dose returns to 10:00 and gets one new plan on the same row.
+        clock.instant = local("2026-12-04T09:59:50")
+        clock.zoneId = zone
+        scheduleSync()
+        val newDue = local("2026-12-04T10:00")
+        assertEquals(DoseReminderEntity(d.id, ReminderKind.SCHEDULED, newDue.toEpochMilli(), 2, ReminderState.PENDING), plan(d))
+        assertEquals(mapOf(2L to newDue), platform.armedFor(d.id))
+        assertFalse(reload(d)!!.zoneDisplaced)
+        scheduleSync()
+        assertEquals(2L, plan(d)!!.planRevision) // planned once, not again on the next pass
+        // The 08:00 dose was Overdue before the zone changes: no new plan.
+        assertEquals(ReminderState.PROCESSED, plan(eight)!!.state)
+        assertEquals(1L, plan(eight)!!.planRevision)
+        assertTrue(platform.armedFor(eight.id).isEmpty())
+
+        // An action from the earlier notification is stale.
+        assertEquals(DoseCommandResult.STALE, tap(first, DoseAction.TAKEN))
+        assertEquals(DoseStatus.PENDING, reload(d)!!.status)
+
+        clock.instant = newDue
+        val postsBefore = platform.dosePosts.size
+        assertEquals(ReminderDelivery.POSTED, deliver(d))
+        assertEquals(postsBefore + 1, platform.dosePosts.size)
+        val key = PlatformKeys.doseNotification(d.id)
+        assertEquals(1, platform.shown.keys.count { it == key })
+        assertEquals(2L, (platform.shown[key] as DoseReminderContent).planRevision)
+
+        // No further reminder for the dose.
+        scheduleSync()
+        assertEquals(ReminderState.PROCESSED, plan(d)!!.state)
+        assertTrue(platform.armedFor(d.id).isEmpty())
+        assertEquals(postsBefore + 1, platform.dosePosts.size)
+    }
+
+    /** A displaced dose of an item with reminders off returns to its future time without a plan or an alarm. */
+    @Test
+    fun aDisplacedDoseOfAnItemWithRemindersOffReturnsWithoutAPlanOrAlarm() {
+        val id = create(form(600, reminders = false))
+        val d = dose(id, "2026-12-04", 600)
+        assertNull(plan(d))
+        setNow("2026-12-04T08:05")
+        clock.zoneId = moscow
+        scheduleSync()
+        assertTrue(reload(d)!!.zoneDisplaced)
+        assertEquals(local("2026-12-04T10:00", moscow).toEpochMilli(), reload(d)!!.scheduledAt)
+
+        clock.zoneId = zone
+        scheduleSync()
+        assertEquals(d, reload(d)) // original time, zone_displaced = 0
+        assertNull(plan(d))
+        assertFalse(platform.everArmed(d.id))
+        assertTrue(platform.dosePosts.isEmpty())
+    }
+
+    /**
+     * A displaced dose marked Taken and then undone stays displaced (responses and Undo leave the flag alone). After the
+     * return to the original zone its future time is restored, but its cancelled reminder is not planned again.
+     */
+    @Test
+    fun aDisplacedDoseTakenAndUndoneReturnsToItsTimeWithoutANewReminder() {
+        val id = create(form(600))
+        val d = dose(id, "2026-12-04", 600)
+        setNow("2026-12-04T08:05")
+        clock.zoneId = moscow
+        scheduleSync()
+        assertTrue(reload(d)!!.zoneDisplaced)
+        assertEquals(ReminderState.PROCESSED, plan(d)!!.state)
+
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.TAKEN))
+        assertTrue(reload(d)!!.zoneDisplaced)
+        assertEquals(DoseCommandResult.APPLIED, perform(d, DoseAction.UNDO))
+        val undone = reload(d)!!
+        assertEquals(DoseStatus.PENDING, undone.status)
+        assertTrue(undone.zoneDisplaced)
+        val cancelled = plan(d)!!
+        assertEquals(ReminderState.CANCELLED, cancelled.state)
+        val armsBefore = platform.armHistory.size
+
+        clock.zoneId = zone
+        scheduleSync()
+        val back = reload(d)!!
+        assertEquals(local("2026-12-04T10:00").toEpochMilli(), back.scheduledAt)
+        assertFalse(back.zoneDisplaced)
+        assertEquals(DoseStatus.PENDING, back.status)
+        assertEquals(cancelled, plan(d))
+        assertFalse(platform.everArmed(d.id, armsBefore))
+        assertTrue(platform.armedFor(d.id).isEmpty())
+    }
+
+    /**
+     * After the same round trip, an answered dose, an undone dose whose plan is CANCELLED, an item whose reminders were
+     * turned off and an item whose schedule was removed get no new plan; a control item does.
+     */
+    @Test
+    fun answeredCancelledRemindersOffAndUnscheduledDosesGetNoNewPlanAfterARoundTrip() {
+        val control = create(form(600, name = "Control"))
+        val answeredItem = create(form(600, name = "Answered"))
+        val undoneItem = create(form(600, name = "Undone"))
+        val offItem = create(form(600, name = "Off"))
+        val unscheduledItem = create(form(600, name = "Unscheduled"))
+        val controlDose = dose(control, "2026-12-04", 600)
+        val answered = dose(answeredItem, "2026-12-04", 600)
+        val undone = dose(undoneItem, "2026-12-04", 600)
+        val off = dose(offItem, "2026-12-04", 600)
+        val unscheduled = dose(unscheduledItem, "2026-12-04", 600)
+
+        setNow("2026-12-04T08:05")
+        assertEquals(DoseCommandResult.APPLIED, perform(answered, DoseAction.TAKEN))
+        assertEquals(DoseCommandResult.APPLIED, perform(undone, DoseAction.TAKEN))
+        assertEquals(DoseCommandResult.APPLIED, perform(undone, DoseAction.UNDO))
+        assertEquals(ReminderState.CANCELLED, plan(undone)!!.state)
+
+        clock.zoneId = moscow
+        scheduleSync()
+        assertEquals(ReminderState.PROCESSED, plan(off)!!.state)
+        assertEquals(ReminderState.PROCESSED, plan(unscheduled)!!.state)
+        update(offItem, form(600, name = "Off", reminders = false))
+        update(unscheduledItem, form(name = "Unscheduled"))
+        val before = listOf(answered, undone, off, unscheduled).associate { it.id to plan(it) }
+        val armsBefore = platform.armHistory.size
+
+        clock.zoneId = zone
+        scheduleSync()
+
+        // The control dose is planned again, so the round trip did happen.
+        assertEquals(ReminderState.PENDING, plan(controlDose)!!.state)
+        assertEquals(2L, plan(controlDose)!!.planRevision)
+        assertEquals(1, platform.armedFor(controlDose.id).size)
+
+        assertEquals(DoseStatus.TAKEN, reload(answered)!!.status)
+        assertEquals(DoseStatus.PENDING, reload(undone)!!.status)
+        // The undone and unscheduled doses are Pending and back in the future, still without a reminder.
+        assertEquals(local("2026-12-04T10:00").toEpochMilli(), reload(undone)!!.scheduledAt)
+        assertEquals(local("2026-12-04T10:00").toEpochMilli(), reload(unscheduled)!!.scheduledAt)
+        for (d in listOf(answered, undone, off, unscheduled)) {
+            assertEquals(before[d.id], plan(d))
+            assertFalse(platform.everArmed(d.id, armsBefore))
+            assertTrue(platform.armedFor(d.id).isEmpty())
+        }
+        assertEquals(ReminderState.CANCELLED, plan(answered)!!.state)
+        assertEquals(ReminderState.CANCELLED, plan(undone)!!.state)
+        assertTrue(platform.dosePosts.isEmpty())
     }
 }

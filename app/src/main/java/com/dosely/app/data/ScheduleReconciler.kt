@@ -15,15 +15,21 @@ data class ReconcileResult(
     val reResolvedDoses: Int = 0,
     val createdPlans: Int = 0,
     val cancelledPlans: Int = 0,
+    /** Scheduled plans a zone change moved into the past: PROCESSED without a notification (DESIGN.md section 4.4). */
+    val expiredPlans: Int = 0,
+    /** PROCESSED plans planned again because a later zone change moved their dose back into the future. */
+    val replannedPlans: Int = 0,
     val nextHorizonRefresh: Instant? = null,
 ) {
     operator fun plus(other: ReconcileResult) = ReconcileResult(
-        insertedDoses + other.insertedDoses,
-        relinkedDoses + other.relinkedDoses,
-        reResolvedDoses + other.reResolvedDoses,
-        createdPlans + other.createdPlans,
-        cancelledPlans + other.cancelledPlans,
-        nextHorizonRefresh ?: other.nextHorizonRefresh,
+        insertedDoses = insertedDoses + other.insertedDoses,
+        relinkedDoses = relinkedDoses + other.relinkedDoses,
+        reResolvedDoses = reResolvedDoses + other.reResolvedDoses,
+        createdPlans = createdPlans + other.createdPlans,
+        cancelledPlans = cancelledPlans + other.cancelledPlans,
+        expiredPlans = expiredPlans + other.expiredPlans,
+        replannedPlans = replannedPlans + other.replannedPlans,
+        nextHorizonRefresh = nextHorizonRefresh ?: other.nextHorizonRefresh,
     )
 }
 
@@ -32,15 +38,18 @@ data class ReconcileResult(
  *
  * Occurrences: fills yesterday and today (downtime recovery) and the five preview days, never before a time's
  * activation cutoff; reuses an existing row in the same item/date/time slot; re-resolves future pending
- * occurrences in the current zone; never deletes or rewrites elapsed or answered rows.
+ * occurrences in the current zone (and an elapsed one only when it is `zone_displaced` and moves back into the future);
+ * never deletes elapsed or answered rows and never rewrites answered ones.
  *
  * Reminder plans (Room side; obsolete alarms are recorded as pending platform cancellations and the reminders
  * package arms and cancels the Android work after commit):
  * while the item has a schedule and dose reminders on, every future pending occurrence without a plan that never had
  * a recorded response gets a SCHEDULED/PENDING plan due at its scheduled instant (revision 1); an undone dose gets
  * no new reminder (DESIGN.md section 6). A re-resolved occurrence moves its pending
- * SCHEDULED plan and advances the revision. Without a schedule or with reminders off, every PENDING plan
- * (scheduled and snoozed) is CANCELLED with an advanced revision.
+ * SCHEDULED plan and advances the revision, or expires it (PROCESSED) when the new time has already passed; a
+ * PROCESSED plan whose displaced dose returns to the future is planned again (step 8 zone change rules).
+ * Without a schedule or with reminders off, every PENDING plan (scheduled and snoozed) is CANCELLED with an
+ * advanced revision.
  *
  * Callers run on app launch/resume ([reconcileAll]) and inside each schedule save ([reconcileInTransaction]).
  */
@@ -74,25 +83,54 @@ class ScheduleReconciler(
         val times = itemDao.getDailyTimes(itemId)
         val nowMs = now.toEpochMilli()
 
-        // 1. Zone change: future pending occurrences follow their wall-clock time in the current zone.
+        // 1. Zone change (DESIGN.md section 4.4): Pending occurrences are re-resolved by DosePlanner.reResolve and its
+        //    `zone_displaced` rule. Runs on every pass, so a zone change without a date change is handled too.
+        //    - A dose whose time has not passed follows the new zone. If the new time has already passed, the dose is
+        //      marked zone_displaced = 1 in this transaction and its pending SCHEDULED plan expires (PROCESSED, no
+        //      notification, never delivered late); otherwise the plan moves with an advanced revision.
+        //    - A dose whose time has passed keeps its instant unless it is displaced and the new zone puts its time
+        //      in the future again: it returns there with zone_displaced = 0. Its reminder is planned again only while
+        //      it is still eligible (Pending, never answered, schedule with reminders on): a PROCESSED row is reused
+        //      with an advanced revision; a dose without a row gets one in step 3; a CANCELLED row stays cancelled
+        //      (Undo precedence, DESIGN.md section 6).
+        //    - A SNOOZED plan keeps its absolute instant.
+        //    Other past PENDING plans are left unchanged (open finding for step 9, DESIGN.md section 8).
+        val remindersActive = item.remindersEnabled && times.isNotEmpty()
         var reResolved = 0
+        var expired = 0
+        var replanned = 0
         val slots = HashMap<Pair<String, Int>, DoseEntity>()
         for (dose in doseDao.getDoses(itemId)) {
             var current = dose
             if (dose.status == DoseStatus.PENDING) {
-                val moved = DosePlanner.reResolve(
-                    LocalDate.parse(dose.originalDate), dose.minuteOfDay, dose.scheduledAt, now, zone,
+                val resolution = DosePlanner.reResolve(
+                    LocalDate.parse(dose.originalDate), dose.minuteOfDay, dose.scheduledAt, dose.zoneDisplaced, now, zone,
                 )
-                if (moved != null) {
-                    val movedMs = moved.toEpochMilli()
-                    doseDao.updateScheduledAt(dose.id, movedMs)
+                if (resolution != null) {
+                    val movedMs = resolution.scheduledAt.toEpochMilli()
+                    val inFuture = movedMs > nowMs
+                    val returned = dose.zoneDisplaced && !resolution.zoneDisplaced && inFuture
+                    doseDao.updateZoneResolution(dose.id, movedMs, resolution.zoneDisplaced)
                     val plan = doseDao.getReminder(dose.id)
                     if (plan != null && plan.kind == ReminderKind.SCHEDULED && plan.state == ReminderState.PENDING) {
                         // The armed alarm of the old revision becomes obsolete (DESIGN.md section 4.2).
                         cancellations.alarm(dose.id, plan.planRevision)
+                        if (inFuture) {
+                            doseDao.rescheduleReminder(dose.id, movedMs)
+                        } else {
+                            doseDao.expireScheduledReminder(dose.id, movedMs)
+                            expired++
+                        }
+                    } else if (returned && plan != null && plan.state == ReminderState.PROCESSED &&
+                        remindersActive && dose.neverAnswered()
+                    ) {
+                        // Same dose_reminders row, SCHEDULED/PENDING with an advanced revision: callbacks and
+                        // notification actions of the earlier plan are stale. The new notification uses the dose's
+                        // notification identity, so it replaces an earlier one that is still shown.
                         doseDao.rescheduleReminder(dose.id, movedMs)
+                        replanned++
                     }
-                    current = dose.copy(scheduledAt = movedMs)
+                    current = dose.copy(scheduledAt = movedMs, zoneDisplaced = resolution.zoneDisplaced)
                     reResolved++
                 }
             }
@@ -127,7 +165,7 @@ class ScheduleReconciler(
         // 3. Persisted reminder plans.
         var created = 0
         var cancelled = 0
-        if (item.remindersEnabled && times.isNotEmpty()) {
+        if (remindersActive) {
             val planned = doseDao.getReminders(itemId).mapTo(HashSet()) { it.doseId }
             for (dose in slots.values) {
                 if (dose.neverAnswered() && dose.status == DoseStatus.PENDING && dose.scheduledAt > nowMs && dose.id !in planned) {
@@ -147,7 +185,15 @@ class ScheduleReconciler(
             cancellations.pendingAlarmsOfItem(itemId)
             cancelled = doseDao.cancelPendingReminders(itemId)
         }
-        return ReconcileResult(inserted, relinked, reResolved, created, cancelled)
+        return ReconcileResult(
+            insertedDoses = inserted,
+            relinkedDoses = relinked,
+            reResolvedDoses = reResolved,
+            createdPlans = created,
+            cancelledPlans = cancelled,
+            expiredPlans = expired,
+            replannedPlans = replanned,
+        )
     }
 
     /**

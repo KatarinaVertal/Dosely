@@ -86,6 +86,12 @@ data class DoseEntity(
     @ColumnInfo(name = "response_revision", defaultValue = "0") val responseRevision: Long = 0,
     @ColumnInfo(name = "stock_deducted", defaultValue = "0") val stockDeducted: Boolean = false,
     @ColumnInfo(name = "manual_count_revision_at_response") val manualCountRevisionAtResponse: Long? = null,
+    /**
+     * Schema v2 (DESIGN.md sections 4.2 and 4.4): 1 when a zone change moved this Pending dose, whose time had not yet
+     * passed, into the past. Only such a dose can return to the future in a later zone change. Responses and Undo
+     * leave it unchanged.
+     */
+    @ColumnInfo(name = "zone_displaced", defaultValue = "0") val zoneDisplaced: Boolean = false,
 )
 
 enum class ReminderKind { SCHEDULED, SNOOZED }

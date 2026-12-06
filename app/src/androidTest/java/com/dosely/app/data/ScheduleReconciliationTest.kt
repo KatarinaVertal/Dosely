@@ -438,6 +438,169 @@ class ScheduleReconciliationTest {
         assertEquals(0, reconciler.reconcileAll().reResolvedDoses)
     }
 
+    // ---- Step 8: zone change reconciliation of reminder plans (DESIGN.md section 4.4) -------------------------
+
+    private suspend fun alarmKeys(): List<String> =
+        db.platformDao().getCancellations().filter { it.kind == PlatformCancellationKind.ALARM }.map { it.platformKey }
+
+    /**
+     * Eastward to Moscow (+2 h) at 08:05 CET: the local date stays Friday 4 December. The 10:00 plan (now 07:00 UTC,
+     * already past) expires as PROCESSED, the 20:00 plan follows the new zone, the elapsed 08:00 dose keeps its
+     * instant and its snooze keeps its absolute delivery instant.
+     */
+    @Test
+    fun aZoneChangeWithoutADateChangeExpiresPassedPlansMovesFutureOnesAndKeepsTheSnooze() = runBlocking {
+        val id = create(form(480, 600, 1200))
+        val eight = slot(id, "2026-12-04", 480)!!
+        val ten = slot(id, "2026-12-04", 600)!!
+        val twenty = slot(id, "2026-12-04", 1200)!!
+        setNow("2026-12-04T08:05")
+        snooze(eight.id, local("2026-12-04T08:05"))
+        val snoozed = plan(eight.id)!!
+
+        clock.zoneId = moscow
+        assertEquals(LocalDate.parse("2026-12-04"), LocalDate.ofInstant(clock.now(), moscow)) // no date change
+        val result = reconciler.reconcileAll()
+
+        // Elapsed dose and its snooze: unchanged.
+        assertEquals(eight, slot(id, "2026-12-04", 480))
+        assertEquals(snoozed, plan(eight.id))
+        assertEquals(local("2026-12-04T08:20").toEpochMilli(), plan(eight.id)!!.dueAt)
+
+        // 10:00 Moscow has already passed: the dose follows the zone and its plan expires without a new revision.
+        val tenMs = local("2026-12-04T10:00", moscow).toEpochMilli()
+        assertEquals(tenMs, slot(id, "2026-12-04", 600)!!.scheduledAt)
+        assertTrue(slot(id, "2026-12-04", 600)!!.zoneDisplaced) // displaced in the same transaction
+        assertEquals(DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, tenMs, 1, ReminderState.PROCESSED), plan(ten.id))
+        assertTrue(PlatformKeys.alarm(ten.id, 1) in alarmKeys())
+        assertFalse(slot(id, "2026-12-04", 1200)!!.zoneDisplaced)
+
+        // 20:00 follows the new zone with an advanced revision; the old alarm is recorded for cancellation.
+        val twentyMs = local("2026-12-04T20:00", moscow).toEpochMilli()
+        assertEquals(DoseReminderEntity(twenty.id, ReminderKind.SCHEDULED, twentyMs, 2, ReminderState.PENDING), plan(twenty.id))
+        assertTrue(PlatformKeys.alarm(twenty.id, 1) in alarmKeys())
+        assertEquals(1, result.expiredPlans)
+        assertEquals(0, result.replannedPlans)
+
+        // A second pass in the same zone changes nothing.
+        val again = reconciler.reconcileAll()
+        assertEquals(0, again.reResolvedDoses)
+        assertEquals(0, again.expiredPlans)
+        assertEquals(DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, tenMs, 1, ReminderState.PROCESSED), plan(ten.id))
+    }
+
+    /**
+     * Return to the original zone: the displaced dose moves back to its original time, `zone_displaced` returns to 0
+     * and the expired plan is planned again on the same row with a higher revision.
+     */
+    @Test
+    fun aRoundTripPlansTheExpiredReminderAgainWithAHigherRevision() = runBlocking {
+        val id = create(form(480, 600))
+        val eight = slot(id, "2026-12-04", 480)!!
+        val ten = slot(id, "2026-12-04", 600)!!
+        setNow("2026-12-04T08:05")
+        clock.zoneId = ZoneId.of("Europe/Moscow")
+        assertEquals(1, reconciler.reconcileAll().expiredPlans)
+        assertEquals(ReminderState.PROCESSED, plan(ten.id)!!.state)
+
+        clock.zoneId = zone
+        val back = reconciler.reconcileAll()
+        assertEquals(1, back.replannedPlans)
+        assertEquals(ten, slot(id, "2026-12-04", 600)) // original time and zone_displaced = 0 again
+        assertEquals(
+            DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, local("2026-12-04T10:00").toEpochMilli(), 2, ReminderState.PENDING),
+            plan(ten.id),
+        )
+        assertEquals(1L, count("SELECT COUNT(*) FROM dose_reminders WHERE dose_id = ${ten.id}"))
+        // The elapsed 08:00 dose stays elapsed in both zones: unchanged, its plan is not touched.
+        assertEquals(eight, slot(id, "2026-12-04", 480))
+        assertEquals(1L, plan(eight.id)!!.planRevision)
+
+        // Further passes in the same zone do not plan it again.
+        assertEquals(0, reconciler.reconcileAll().replannedPlans)
+        assertEquals(2L, plan(ten.id)!!.planRevision)
+    }
+
+    private val moscow: ZoneId = ZoneId.of("Europe/Moscow")
+    private val dubai: ZoneId = ZoneId.of("Asia/Dubai")
+    private val london: ZoneId = ZoneId.of("Europe/London")
+
+    /** A -> B -> C -> A: the dose stays in the past in Moscow and Dubai, keeping instant and flag, and returns in A. */
+    @Test
+    fun severalZoneChangesKeepADisplacedDoseInThePastUntilTheReturnToTheOriginalZone() = runBlocking {
+        val id = create(form(600))
+        val ten = slot(id, "2026-12-04", 600)!!
+        setNow("2026-12-04T08:05")
+
+        clock.zoneId = moscow
+        reconciler.reconcileAll()
+        val inB = slot(id, "2026-12-04", 600)!!
+        assertEquals(local("2026-12-04T10:00", moscow).toEpochMilli(), inB.scheduledAt)
+        assertTrue(inB.zoneDisplaced)
+        assertEquals(ReminderState.PROCESSED, plan(ten.id)!!.state)
+
+        // Dubai: 10:00 there is 06:00 UTC, still past. Nothing changes.
+        clock.zoneId = dubai
+        val inC = reconciler.reconcileAll()
+        assertEquals(inB, slot(id, "2026-12-04", 600))
+        assertEquals(0, inC.replannedPlans)
+        assertEquals(DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, inB.scheduledAt, 1, ReminderState.PROCESSED), plan(ten.id))
+
+        clock.zoneId = zone
+        assertEquals(1, reconciler.reconcileAll().replannedPlans)
+        assertEquals(ten, slot(id, "2026-12-04", 600))
+        assertEquals(
+            DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, ten.scheduledAt, 2, ReminderState.PENDING),
+            plan(ten.id),
+        )
+    }
+
+    /** A -> B -> C: London puts 10:00 at 10:00 UTC, in the future, so the dose returns already in C. */
+    @Test
+    fun aDisplacedDoseReturnsInAThirdZoneThatPutsItsTimeInTheFuture() = runBlocking {
+        val id = create(form(600))
+        val ten = slot(id, "2026-12-04", 600)!!
+        setNow("2026-12-04T08:05")
+        clock.zoneId = moscow
+        reconciler.reconcileAll()
+        assertTrue(slot(id, "2026-12-04", 600)!!.zoneDisplaced)
+
+        clock.zoneId = london
+        assertEquals(1, reconciler.reconcileAll().replannedPlans)
+        val inC = slot(id, "2026-12-04", 600)!!
+        val londonTen = local("2026-12-04T10:00", london).toEpochMilli()
+        assertEquals(ten.copy(scheduledAt = londonTen), inC)
+        assertFalse(inC.zoneDisplaced)
+        assertEquals(DoseReminderEntity(ten.id, ReminderKind.SCHEDULED, londonTen, 2, ReminderState.PENDING), plan(ten.id))
+    }
+
+    /**
+     * A dose already Overdue before the first zone change is not displaced: it keeps its stored instant after A -> B -> A,
+     * even though New York puts 08:00 local in the future, and keeps zone_displaced = 0 and its plan.
+     */
+    @Test
+    fun aDoseOverdueBeforeTheFirstZoneChangeStaysOverdueAfterARoundTrip() = runBlocking {
+        val id = create(form(480))
+        val eight = slot(id, "2026-12-04", 480)!!
+        val eightPlan = plan(eight.id)
+        setNow("2026-12-04T10:00") // 08:00 has passed: Overdue
+
+        val newYork = ZoneId.of("America/New_York") // 04:00 there; 08:00 New York is 14:00 Bratislava time
+        clock.zoneId = newYork
+        assertTrue(local("2026-12-04T08:00", newYork).isAfter(clock.now()))
+        reconciler.reconcileAll()
+        assertEquals(eight, slot(id, "2026-12-04", 480))
+        assertEquals(eightPlan, plan(eight.id))
+
+        clock.zoneId = zone
+        reconciler.reconcileAll()
+        val after = slot(id, "2026-12-04", 480)!!
+        assertEquals(eight, after)
+        assertFalse(after.zoneDisplaced)
+        assertTrue(after.scheduledAt < clock.now().toEpochMilli()) // still Overdue at its stored time
+        assertEquals(eightPlan, plan(eight.id))
+    }
+
     // ---- Daylight saving transitions in Room (DESIGN.md 4.4) ------------------------------------------------
 
     private suspend fun doseOn(id: Long, date: String, minute: Int) = slot(id, date, minute)!!

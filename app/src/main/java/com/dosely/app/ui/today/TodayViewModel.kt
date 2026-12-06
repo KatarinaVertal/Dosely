@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
 
 /** Null [projection] means the first Room read has not arrived yet. */
 data class TodayUiState(val projection: TodayProjection? = null)
@@ -46,7 +47,9 @@ data class TodayUiState(val projection: TodayProjection? = null)
  * - on [refresh] (resume, or a system time or zone change).
  *
  * When the projected current date advances while the screen is open, the launch/resume reconciliation runs once
- * so yesterday's recovery fill and the new fifth preview day exist (DESIGN.md section 4.4).
+ * so yesterday's recovery fill and the new fifth preview day exist (DESIGN.md section 4.4). It also runs once when
+ * the zone changes while the local date stays the same, so future occurrences and scheduled reminder plans follow
+ * the new zone while the app stays open (step 8).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TodayViewModel(
@@ -59,6 +62,7 @@ class TodayViewModel(
     private val selectedDate = MutableStateFlow<LocalDate?>(null)
     private val refreshRequests = MutableStateFlow(0L)
     private var lastProjectedToday: LocalDate? = null
+    private var lastProjectedZone: ZoneId? = null
     private var actionFailures = 0L
     private val _actionFailure = MutableStateFlow<Long?>(null)
 
@@ -119,10 +123,17 @@ class TodayViewModel(
     }
 
     private fun project(occurrences: List<SavedOccurrence>, selected: LocalDate?): TodayProjection {
-        val projection = TodayProjector.project(occurrences, timeProvider.now(), timeProvider.zone(), selected)
+        val zone = timeProvider.zone()
+        val projection = TodayProjector.project(occurrences, timeProvider.now(), zone, selected)
         val previous = lastProjectedToday
+        val previousZone = lastProjectedZone
         lastProjectedToday = projection.today
-        if (previous != null && previous != projection.today && scheduleSync != null) {
+        lastProjectedZone = zone
+        // A new local date, or a zone change even on the same date (DESIGN.md section 4.4, finding for step 8):
+        // re-projecting alone is not enough, future occurrences and scheduled reminder plans must follow the new zone.
+        val dateChanged = previous != null && previous != projection.today
+        val zoneChanged = previousZone != null && previousZone != zone
+        if ((dateChanged || zoneChanged) && scheduleSync != null) {
             viewModelScope.launch { scheduleSync.run() }
         }
         return projection
