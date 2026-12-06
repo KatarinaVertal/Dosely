@@ -7,6 +7,9 @@
     <!-- Exact reminder alarms when the user allows them; otherwise inexact best-effort alarms are used. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- Restore reminders and the maintenance alarm after a device restart (DESIGN.md section 8, step 11). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- Local data stays on the device: no cloud backup or device-to-device transfer (DESIGN.md section 8). -->
     <application
         android:name=".DoselyApplication"
@@ -45,6 +48,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Device restarted: alarms are gone, rebuild them from Room (DESIGN.md section 8, step 11). Room is in
+             credential-protected storage, so BOOT_COMPLETED (after unlock), not LOCKED_BOOT_COMPLETED. -->
+        <receiver
+            android:name=".reminders.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 

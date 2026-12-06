@@ -8,6 +8,7 @@ import android.util.Log
 import com.dosely.app.AppContainer
 import com.dosely.app.DoselyApplication
 import com.dosely.app.domain.DoseAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Runs [block] off the main thread while keeping the broadcast alive until it finishes. */
@@ -88,6 +89,46 @@ class SystemTimeReceiver : BroadcastReceiver() {
 
         /** What the receiver runs for a handled broadcast; returns false when the Room pass could not be written. */
         suspend fun reconcile(container: AppContainer): Boolean = container.scheduleSync.run()
+    }
+}
+
+/**
+ * The device finished starting (DESIGN.md sections 8 and 11, step 11, AC 2.3.6 and 2.3.7). A restart clears every
+ * AlarmManager alarm, so this rebuilds them from Room: plans whose time passed during downtime expire at once without
+ * a notification (no grace period), then the shared reconciliation pass ([ScheduleSync.run]) refills Today and
+ * Yesterday, arms future scheduled reminders and unexpired snoozes and arms the midnight maintenance alarm.
+ *
+ * Only `BOOT_COMPLETED` is handled, not `LOCKED_BOOT_COMPLETED`: Room lives in credential-protected storage, which is
+ * unavailable before the first unlock, and the receiver is not direct-boot aware, so the system delivers the
+ * broadcast once the user has unlocked the device. The receiver is not exported; the system can still deliver it.
+ */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!handles(intent.action)) return
+        runAsync(context, TAG) { restore(it) }
+    }
+
+    companion object {
+        private const val TAG = "BootReceiver"
+
+        fun handles(action: String?): Boolean = action == Intent.ACTION_BOOT_COMPLETED
+
+        /**
+         * What the receiver runs. The expiry comes first, so a time pass started by the system broadcasts in parallel
+         * never leaves a past plan inside its grace period after a restart. Returns false when the Room pass could not
+         * be written; the next entry point repeats it. The shared pass observes the stored zone, so a boot in the same
+         * zone raises no time zone notice.
+         */
+        suspend fun restore(container: AppContainer): Boolean {
+            try {
+                container.reminderCoordinator.expirePlansDueDuringDowntime()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Expiring the plans due during downtime failed; the grace period ends them", e)
+            }
+            return container.scheduleSync.run()
+        }
     }
 }
 

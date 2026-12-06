@@ -150,10 +150,25 @@ class ReminderCoordinator(
      * is posted and the dose stays Pending (Overdue in Today). A plan exactly [GRACE_PERIOD_MS] past its due time is
      * still within the period. Returns the number of plans closed.
      */
-    internal suspend fun closePlansPastGracePeriod(): Int = database.withTransaction {
-        val cutoff = timeProvider.now().toEpochMilli() - GRACE_PERIOD_MS
+    internal suspend fun closePlansPastGracePeriod(): Int =
+        closePendingPlansDueBefore(timeProvider.now().toEpochMilli() - GRACE_PERIOD_MS)
+
+    /**
+     * Restart after downtime (DESIGN.md sections 4.4 and 8, AC 2.3.7): every Android alarm is gone after a restart, so a
+     * PENDING plan, scheduled or snoozed, due at or before now was never delivered. It expires at once, without the
+     * 60-minute grace period: in one Room transaction it is marked PROCESSED with its current revision and the
+     * cancellation of its alarm is recorded (harmless when no alarm exists; [sync] performs it). Nothing is posted and
+     * the dose stays Pending, shown as Overdue under the Today rules. Plans due later stay PENDING and [sync] arms them.
+     * Running it again finds nothing to close. Returns the number of plans closed.
+     */
+    internal suspend fun expirePlansDueDuringDowntime(): Int = withContext(Dispatchers.IO) {
+        closePendingPlansDueBefore(timeProvider.now().toEpochMilli() + 1)
+    }
+
+    /** Closes every PENDING plan due strictly before [before] as PROCESSED and records its alarm cancellation. */
+    private suspend fun closePendingPlansDueBefore(before: Long): Int = database.withTransaction {
         var closed = 0
-        for (plan in platformDao.getPendingPlansDueBefore(cutoff)) {
+        for (plan in platformDao.getPendingPlansDueBefore(before)) {
             cancellations.alarm(plan.doseId, plan.planRevision)
             closed += platformDao.markPlanProcessed(plan.doseId, plan.planRevision)
         }
