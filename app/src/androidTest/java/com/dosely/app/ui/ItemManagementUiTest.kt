@@ -156,7 +156,9 @@ class ItemManagementUiTest {
     fun emptyCabinetAddFirstItemOpensFormWithAddModeSections() {
         launch()
         openMyItems()
+        waitForText("Your cabinet is empty")
         composeRule.onNodeWithText("Your cabinet is empty").assertIsDisplayed()
+        waitForText("Add your first item")
         composeRule.onNodeWithText("Add your first item").performClick()
 
         composeRule.onNodeWithText("Add Item").assertIsDisplayed()
@@ -181,6 +183,7 @@ class ItemManagementUiTest {
     fun addItemWithNameAndCategoryAppearsInMyItems() {
         launch()
         openMyItems()
+        waitForText("Add your first item")
         composeRule.onNodeWithText("Add your first item").performClick()
         composeRule.onNodeWithTag(ItemFormTags.NAME).performTextInput("Ibuprofen 400")
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.MEDICATION)).performClick()
@@ -206,8 +209,11 @@ class ItemManagementUiTest {
     fun addFormRejectsMissingOrWhitespaceNameAndKeepsTheDraft() {
         launch()
         openMyItems()
+        waitForText("Add your first item")
         composeRule.onNodeWithText("Add your first item").performClick()
         save()
+        waitForText("Enter a name")
+        waitForText("Choose a category")
         composeRule.onNodeWithText("Enter a name").assertIsDisplayed()
         composeRule.onNodeWithText("Choose a category").assertIsDisplayed()
 
@@ -215,6 +221,8 @@ class ItemManagementUiTest {
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.SUPPLEMENT)).performClick()
         composeRule.onNodeWithTag(ItemFormTags.NOTES).performTextInput("Keep me")
         save()
+        // Typing cleared the error, so it reappears only when the save result arrives.
+        waitForText("Enter a name")
         composeRule.onNodeWithText("Enter a name").assertIsDisplayed()
         composeRule.onAllNodesWithText("Choose a category").assertCountEquals(0)
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.SUPPLEMENT)).assertIsSelected()
@@ -228,6 +236,7 @@ class ItemManagementUiTest {
     fun supplyFieldsRejectNegativeAndFractionalValuesAndSectionsKeepDrafts() {
         launch()
         openMyItems()
+        waitForText("Add your first item")
         composeRule.onNodeWithText("Add your first item").performClick()
         composeRule.onNodeWithTag(ItemFormTags.NAME).performTextInput("Omega 3")
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.SUPPLEMENT)).performClick()
@@ -241,7 +250,10 @@ class ItemManagementUiTest {
         scrollToAndClick(ItemFormTags.section(FormSection.SUPPLY))
         composeRule.onAllNodesWithTag(ItemFormTags.REMAINING).assertCountEquals(0)
         save()
-        // Save expands the section that holds errors.
+        // Save expands the section that holds errors, once the result has arrived.
+        waitForTag(ItemFormTags.REMAINING)
+        waitForText("Enter 0 or more")
+        waitForText("Enter a whole number")
         composeRule.onNodeWithTag(ItemFormTags.REMAINING).performScrollTo().assertTextContains("-2")
         composeRule.onNodeWithText("Enter 0 or more").assertExists()
         composeRule.onNodeWithText("Enter a whole number").assertExists()
@@ -265,6 +277,7 @@ class ItemManagementUiTest {
     fun addTimesWithThePickerAndSave() {
         launch()
         openMyItems()
+        waitForText("Add your first item")
         composeRule.onNodeWithText("Add your first item").performClick()
         composeRule.onNodeWithTag(ItemFormTags.NAME).performTextInput("Metformin")
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.MEDICATION)).performClick()
@@ -414,6 +427,7 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_SCHEDULE)
 
         composeRule.onNodeWithText("Levothyroxine").assertIsDisplayed()
         composeRule.onNodeWithText("Medication").assertIsDisplayed()
@@ -440,6 +454,7 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_SCHEDULE)
         composeRule.onNodeWithText("No notes").assertIsDisplayed()
         composeRule.onNodeWithText("No schedule").assertIsDisplayed()
         composeRule.onAllNodesWithText("Dose reminders").assertCountEquals(0)
@@ -455,7 +470,9 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_ITEM)
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_ITEM).performScrollTo().performClick()
+        waitForTag(ItemFormTags.NAME)
 
         composeRule.onNodeWithText("Edit Item").assertIsDisplayed()
         composeRule.onNodeWithTag(ItemFormTags.NAME).assertTextContains("Vit D")
@@ -466,6 +483,7 @@ class ItemManagementUiTest {
         // Whitespace-only name is rejected in Edit too.
         composeRule.onNodeWithTag(ItemFormTags.NAME).performTextReplacement("   ")
         save()
+        waitForText("Enter a name")
         composeRule.onNodeWithText("Enter a name").assertIsDisplayed()
         assertEquals("Vit D", saved(id)!!.name)
 
@@ -489,14 +507,18 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_SCHEDULE)
 
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_SCHEDULE).performScrollTo().performClick()
+        waitForTag(ItemFormTags.section(FormSection.SCHEDULE))
         composeRule.onNodeWithTag(ItemFormTags.section(FormSection.SCHEDULE)).assert(hasStateDescription("Expanded"))
         composeRule.onNodeWithTag(ItemFormTags.ADD_TIME).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag(ItemFormTags.section(FormSection.SUPPLY)).assert(hasStateDescription("Collapsed"))
         composeRule.onNodeWithTag(ItemFormTags.CANCEL).performScrollTo().performClick()
 
+        waitForTag(ItemDetailsTags.EDIT_SUPPLY)
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_SUPPLY).performScrollTo().performClick()
+        waitForTag(ItemFormTags.section(FormSection.SUPPLY))
         composeRule.onNodeWithTag(ItemFormTags.section(FormSection.SUPPLY)).assert(hasStateDescription("Expanded"))
         composeRule.onNodeWithTag(ItemFormTags.TRACKING).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag(ItemFormTags.section(FormSection.SCHEDULE)).assert(hasStateDescription("Collapsed"))
@@ -520,6 +542,7 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performScrollTo().performClick()
+        waitForTag(ItemDetailsTags.EDIT_SCHEDULE)
 
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_SCHEDULE).performScrollTo().performClick()
         waitForTag(ItemFormTags.ADD_TIME)
@@ -528,6 +551,7 @@ class ItemManagementUiTest {
         composeRule.onNodeWithTag(ItemFormTags.ADD_TIME).assertIsDisplayed()
         composeRule.onNodeWithTag(ItemFormTags.CANCEL).performScrollTo().performClick()
 
+        waitForTag(ItemDetailsTags.EDIT_SUPPLY)
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_SUPPLY).performScrollTo().performClick()
         waitForTag(ItemFormTags.TRACKING)
         composeRule.waitForIdle()
@@ -561,7 +585,9 @@ class ItemManagementUiTest {
         composeRule.onAllNodesWithText("Aspirin").assertCountEquals(2)
 
         composeRule.onNodeWithTag(rowTag(second)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_ITEM)
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_ITEM).performScrollTo().performClick()
+        waitForTag(ItemFormTags.NAME)
         composeRule.onNodeWithTag(ItemFormTags.category(ItemCategory.OTHER)).performClick()
         save()
         composeRule.waitUntil(5_000) { saved(second)!!.category == ItemCategory.OTHER }
@@ -662,7 +688,9 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(other))
         composeRule.onNodeWithTag(rowTag(other)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_ITEM)
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_ITEM).performScrollTo().performClick()
+        waitForTag(ItemFormTags.NAME)
         composeRule.onNodeWithTag(ItemFormTags.NAME).performTextReplacement("ASPIRIN")
         save()
 
@@ -681,6 +709,7 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.DELETE)
 
         composeRule.onNodeWithTag(ItemDetailsTags.DELETE).performScrollTo().performClick()
         waitForTag(ItemDetailsTags.DELETE_DIALOG)
@@ -710,6 +739,7 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.DELETE)
         composeRule.onNodeWithTag(ItemDetailsTags.DELETE).performScrollTo().performClick()
         waitForTag(ItemDetailsTags.CONFIRM_DELETE)
         composeRule.onNodeWithTag(ItemDetailsTags.CONFIRM_DELETE).performClick()
@@ -853,7 +883,9 @@ class ItemManagementUiTest {
         openMyItems()
         waitForTag(rowTag(id))
         composeRule.onNodeWithTag(rowTag(id)).performClick()
+        waitForTag(ItemDetailsTags.EDIT_SUPPLY)
         composeRule.onNodeWithTag(ItemDetailsTags.EDIT_SUPPLY).performScrollTo().performClick()
+        waitForTag(ItemFormTags.REMAINING)
         composeRule.onNodeWithTag(ItemFormTags.REMAINING).performScrollTo().assertTextContains("10")
 
         databaseRule.db.openHelper.writableDatabase.execSQL("UPDATE items SET remaining_count = 9 WHERE id = $id")

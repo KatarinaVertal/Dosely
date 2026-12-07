@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -61,12 +62,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dosely.app.R
 import com.dosely.app.domain.ItemCategory
 import com.dosely.app.domain.ItemForm
 import com.dosely.app.domain.ItemFormError
 import com.dosely.app.domain.ItemFormErrors
+import com.dosely.app.reminders.AndroidReminderPlatform
 import com.dosely.app.ui.components.ChildTopBar
 import com.dosely.app.ui.components.formatMinuteOfDay
 import com.dosely.app.ui.components.is24HourClock
@@ -79,6 +82,8 @@ object ItemFormTags {
     const val NOTES = "item_form_notes"
     const val ADD_TIME = "item_form_add_time"
     const val REMINDERS = "item_form_reminders"
+    const val NOTIFICATIONS_OFF = "item_form_notifications_off"
+    const val OPEN_SETTINGS = "item_form_open_notification_settings"
     const val TRACKING = "item_form_tracking"
     const val REMAINING = "item_form_remaining"
     const val THRESHOLD = "item_form_threshold"
@@ -102,6 +107,13 @@ fun ItemFormRoute(
     onRequestNotificationPermission: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
+    // Refresh the permission state on return from Android settings (DESIGN.md section 8).
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshNotificationAccess()
+        onPauseOrDispose { }
+    }
+    val context = LocalContext.current
     LaunchedEffect(state.savedItemId) {
         val id = state.savedItemId ?: return@LaunchedEffect
         // The ViewModel decided before saving whether this save asks for the notification permission (DESIGN.md
@@ -127,6 +139,8 @@ fun ItemFormRoute(
         onThresholdChange = viewModel::onThresholdChange,
         onConfirmDuplicateName = viewModel::onConfirmDuplicateName,
         onDismissDuplicateName = viewModel::onDismissDuplicateName,
+        notificationsBlocked = !notificationsEnabled,
+        onOpenNotificationSettings = { context.startActivity(AndroidReminderPlatform.notificationSettingsIntent(context)) },
     )
 }
 
@@ -148,6 +162,8 @@ fun ItemFormScreen(
     onThresholdChange: (String) -> Unit,
     onConfirmDuplicateName: () -> Unit = {},
     onDismissDuplicateName: () -> Unit = {},
+    notificationsBlocked: Boolean = false,
+    onOpenNotificationSettings: () -> Unit = {},
 ) {
     state.duplicateNamePrompt?.let { name ->
         DuplicateNameDialog(name = name, onAddAnyway = onConfirmDuplicateName, onCancel = onDismissDuplicateName)
@@ -198,7 +214,9 @@ fun ItemFormScreen(
                 onToggle = onToggleSection,
                 bringIntoViewRequester = sectionRequesters.getValue(FormSection.SCHEDULE),
             ) {
-                DailySchedule(state.form, state.errors, onAddTime, onRemoveTime, onRemindersChange)
+                DailySchedule(
+                    state.form, state.errors, onAddTime, onRemoveTime, onRemindersChange, notificationsBlocked, onOpenNotificationSettings,
+                )
             }
             FormSectionCard(
                 section = FormSection.SUPPLY,
@@ -360,6 +378,8 @@ private fun DailySchedule(
     onAddTime: (Int) -> Unit,
     onRemoveTime: (Int) -> Unit,
     onRemindersChange: (Boolean) -> Unit,
+    notificationsBlocked: Boolean,
+    onOpenNotificationSettings: () -> Unit,
 ) {
     val is24Hour = is24HourClock()
     var showPicker by rememberSaveable { mutableStateOf(false) }
@@ -409,6 +429,14 @@ private fun DailySchedule(
             onCheckedChange = onRemindersChange,
             testTag = ItemFormTags.REMINDERS,
         )
+        // AC 2.3.3: the same notice as Item Details, below the setting while it is on and Android blocks notifications.
+        if (form.remindersEnabled && notificationsBlocked) {
+            NotificationsOffNotice(
+                onOpenSettings = onOpenNotificationSettings,
+                noticeTag = ItemFormTags.NOTIFICATIONS_OFF,
+                buttonTag = ItemFormTags.OPEN_SETTINGS,
+            )
+        }
     }
     if (showPicker) {
         DoseTimePickerDialog(

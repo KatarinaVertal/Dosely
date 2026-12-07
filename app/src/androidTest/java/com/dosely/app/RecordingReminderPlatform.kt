@@ -32,6 +32,18 @@ class RecordingReminderPlatform : ReminderPlatform {
     val stockPosts = ArrayList<LowStockContent>()
     val cancelledNotifications = ArrayList<String>()
 
+    /** Group summaries Android currently holds ("summary:dose" and "summary:stock"). */
+    val summaries = LinkedHashSet<String>()
+
+    /** Number of calls of [removeEmptyGroupSummaries], also those made by a cancellation. */
+    var sweeps = 0
+
+    /**
+     * When true a cancellation leaves the group summary alone, as when Android has not applied the cancel yet by the
+     * time Dosely looks for remaining children; only [removeEmptyGroupSummaries] removes it then.
+     */
+    @Volatile var leaveSummaryOnCancel = false
+
     var maintenanceAt: Instant? = null
 
     override fun notificationsEnabled() = enabled
@@ -64,12 +76,14 @@ class RecordingReminderPlatform : ReminderPlatform {
     @Synchronized
     override fun postDoseReminder(content: DoseReminderContent) {
         shown["dose:${content.doseId}"] = content
+        summaries += "summary:dose"
         dosePosts += content
     }
 
     @Synchronized
     override fun postLowStock(content: LowStockContent) {
         shown["stock:${content.eventId}"] = content
+        summaries += "summary:stock"
         stockPosts += content
     }
 
@@ -80,6 +94,14 @@ class RecordingReminderPlatform : ReminderPlatform {
             shown.remove(key)
             cancelledNotifications += key
         }
+        if (!leaveSummaryOnCancel) removeEmptyGroupSummaries()
+    }
+
+    @Synchronized
+    override fun removeEmptyGroupSummaries() {
+        sweeps++
+        if (shown.keys.none { it.startsWith("dose:") }) summaries.remove("summary:dose")
+        if (shown.keys.none { it.startsWith("stock:") }) summaries.remove("summary:stock")
     }
 
     @Synchronized

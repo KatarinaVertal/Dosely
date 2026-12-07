@@ -509,6 +509,82 @@ class ReminderCoordinatorTest {
         assertTrue(cancellations().isEmpty())
     }
 
+    // ---- Empty group summaries (DESIGN.md section 8) --------------------------------------------------------------
+
+    private val doseSummary = "summary:dose"
+    private val stockSummary = "summary:stock"
+
+    @Test
+    fun cancellingTheLastDoseNotificationRemovesTheGroupSummaryButNotTheLowStockGroup() {
+        val tracked = create(form(480, name = "Tracked", reminders = false, tracked = true, count = 5, threshold = 3))
+        assertEquals(StockUpdateResult.SAVED, runBlocking { container.stockRepository.updateRemainingCount(tracked, 2) })
+        val id = create(form(480, name = "Iron"))
+        val morning = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(morning)
+        assertEquals(setOf(doseSummary, stockSummary), platform.summaries)
+
+        assertEquals(DoseCommandResult.APPLIED, tap(platform.dosePosts.last(), DoseAction.TAKEN))
+        assertFalse(platform.shown.containsKey(PlatformKeys.doseNotification(morning.id)))
+        assertEquals(setOf(stockSummary), platform.summaries)
+    }
+
+    @Test
+    fun severalCancellationsInOnePassRemoveTheSummaryOfTheEmptiedGroup() {
+        val first = create(form(480, name = "First"))
+        val second = create(form(480, name = "Second"))
+        val third = create(form(480, name = "Third"))
+        setNow("2026-12-04T08:00")
+        val delivered = listOf(first, second, third).map { dose(it, "2026-12-04", 480) }
+        delivered.forEach { deliver(it) }
+        assertEquals(3, platform.shown.keys.count { it.startsWith("dose:") })
+
+        // Delete all three without the after-commit step, so one pass cancels all three notifications.
+        val items = ItemRepository(db, clock, ScheduleReconciler(db, clock), StockRepository(db, clock))
+        for (id in listOf(first, second, third)) assertTrue(runBlocking { items.deleteItem(id) })
+        assertEquals(setOf(doseSummary), platform.summaries)
+        sync()
+        assertTrue(platform.shown.keys.none { it.startsWith("dose:") })
+        assertTrue(platform.summaries.isEmpty())
+        assertTrue(platform.cancelledNotifications.containsAll(delivered.map { PlatformKeys.doseNotification(it.id) }))
+    }
+
+    @Test
+    fun aSummaryMissedByACancellationIsRemovedByTheNextPass() {
+        val id = create(form(480, name = "Iron"))
+        val morning = dose(id, "2026-12-04", 480)
+        setNow("2026-12-04T08:00")
+        deliver(morning)
+        // Android has not applied the cancel when Dosely looks for remaining children, so the summary stays.
+        platform.leaveSummaryOnCancel = true
+        assertEquals(DoseCommandResult.APPLIED, tap(platform.dosePosts.last(), DoseAction.SKIP))
+        assertTrue(platform.shown.keys.none { it.startsWith("dose:") })
+        assertEquals(setOf(doseSummary), platform.summaries)
+
+        val sweepsBefore = platform.sweeps
+        sync()
+        assertTrue("sync starts with the sweep", platform.sweeps > sweepsBefore)
+        assertTrue(platform.summaries.isEmpty())
+    }
+
+    @Test
+    fun aSummaryWithARemainingChildIsNeverRemoved() {
+        val first = create(form(480, name = "First"))
+        val second = create(form(480, name = "Second"))
+        setNow("2026-12-04T08:00")
+        deliver(dose(first, "2026-12-04", 480))
+        deliver(dose(second, "2026-12-04", 480))
+
+        assertEquals(DoseCommandResult.APPLIED, tap(platform.dosePosts.first(), DoseAction.TAKEN))
+        assertEquals(1, platform.shown.keys.count { it.startsWith("dose:") })
+        assertEquals(setOf(doseSummary), platform.summaries)
+        val sweepsBefore = platform.sweeps
+        sync()
+        assertTrue(platform.sweeps > sweepsBefore)
+        assertEquals(setOf(doseSummary), platform.summaries)
+        assertEquals(1, platform.shown.keys.count { it.startsWith("dose:") })
+    }
+
     // ---- Low stock (DESIGN.md section 7, AC 4.4.1) ---------------------------------------------------------------
 
     @Test

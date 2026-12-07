@@ -60,6 +60,13 @@ interface ReminderPlatform {
     /** Removes the posted notification whose tag is [key] (a dose or Low stock notification key). */
     fun cancelNotification(key: String)
 
+    /**
+     * Removes the summary of a notification group that has no child left. Cancelling a child already does this; the
+     * coordinator also calls it at the start of every pass, so a summary missed because Android applies cancellations
+     * asynchronously is removed by the next pass.
+     */
+    fun removeEmptyGroupSummaries()
+
     /** Arms (or moves) the inexact maintenance alarm that extends the rolling planning horizon. */
     fun armMaintenance(at: Instant)
 }
@@ -78,5 +85,6 @@ object NoOpReminderPlatform : ReminderPlatform {
     override fun postDoseReminder(content: DoseReminderContent) = Unit
     override fun postLowStock(content: LowStockContent) = Unit
     override fun cancelNotification(key: String) = Unit
+    override fun removeEmptyGroupSummaries() = Unit
     override fun armMaintenance(at: Instant) = Unit
 }

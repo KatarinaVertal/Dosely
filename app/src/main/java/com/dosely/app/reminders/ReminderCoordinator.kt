@@ -117,6 +117,7 @@ class ReminderCoordinator(
         try {
             mutex.withLock {
                 withContext(Dispatchers.IO) {
+                    guarded("group summaries") { platform.removeEmptyGroupSummaries() }
                     guarded("grace period") { closePlansPastGracePeriod() }
                     guarded("cancellations") { performCancellations() }
                     guarded("alarms") { armCurrentPlans() }

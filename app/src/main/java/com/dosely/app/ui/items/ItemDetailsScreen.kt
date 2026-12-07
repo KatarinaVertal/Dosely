@@ -272,14 +272,19 @@ private fun ItemDetailsContent(
 }
 
 /**
- * AC 2.3.3: Android blocks Dosely's notifications while this item's dose reminders are on. Shown below the setting
- * for as long as both hold; the schedule, statuses and in-app actions are unaffected.
+ * AC 2.3.3: Android blocks Dosely's notifications while this item's dose reminders are on. Shown below the setting,
+ * on Item Details and in the Add / Edit form (the tags differ per screen), for as long as both hold; the schedule,
+ * statuses and in-app actions are unaffected.
  */
 @Composable
-private fun NotificationsOffNotice(onOpenSettings: () -> Unit) {
+internal fun NotificationsOffNotice(
+    onOpenSettings: () -> Unit,
+    noticeTag: String = ItemDetailsTags.NOTIFICATIONS_OFF,
+    buttonTag: String = ItemDetailsTags.OPEN_SETTINGS,
+) {
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.testTag(ItemDetailsTags.NOTIFICATIONS_OFF),
+        modifier = Modifier.testTag(noticeTag),
     ) {
         Text(
             text = "Notifications are turned off",
@@ -290,7 +295,7 @@ private fun NotificationsOffNotice(onOpenSettings: () -> Unit) {
             onClick = onOpenSettings,
             modifier = Modifier
                 .heightIn(min = DoselyDimens.MinTouchTarget)
-                .testTag(ItemDetailsTags.OPEN_SETTINGS),
+                .testTag(buttonTag),
         ) { Text("Open settings") }
     }
 }

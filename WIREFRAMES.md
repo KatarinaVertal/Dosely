@@ -63,7 +63,7 @@ For an empty cabinet, show **Your cabinet is empty**, “Add your medications, s
 |---|---|
 | Header | Back navigation and the item name |
 | Basic information | Category and Notes |
-| Daily schedule | Saved dose times or **No schedule**, plus the dose reminder setting when applicable |
+| Daily schedule | Saved dose times or **No schedule**, plus the dose reminder setting when applicable. While Android blocks Dosely's notifications and **Dose reminders** is on, **Notifications are turned off** and **Open settings** appear below the setting (AC 2.3.3). |
 | Supply tracking | Remaining doses, low stock threshold, and applicable stock status |
 | Edit actions | **Edit item**, **Add schedule** or **Edit schedule**, and **Edit supply** as applicable |
 | Delete action | **Delete item**, followed by a confirmation dialog with **Cancel** and **Delete** |
@@ -74,7 +74,7 @@ For an empty cabinet, show **Your cabinet is empty**, “Add your medications, s
 |---|---|
 | Header | Back navigation and **Add Item** or **Edit Item** |
 | Basic information | Expandable section with **Name**, **Category**, and optional **Notes** |
-| Daily schedule | Expandable section with daily dose times, **Add time**, a remove action per time, and **Dose reminders**. Use the Android time picker for time selection. |
+| Daily schedule | Expandable section with daily dose times, **Add time**, a remove action per time, and **Dose reminders**. While Android blocks Dosely's notifications and the **Dose reminders** switch is on, **Notifications are turned off** and **Open settings** appear below it, as on Item Details (AC 2.3.3). Use the Android time picker for time selection. |
 | Supply tracking | Expandable section with the tracking toggle, **Remaining doses**, and **Low stock threshold** |
 | Form actions | **Cancel** and **Save item** in Add mode, or **Cancel** and **Save changes** in Edit mode |
 

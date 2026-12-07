@@ -14,6 +14,7 @@ import com.dosely.app.domain.ItemCategory
 import com.dosely.app.domain.ItemForm
 import com.dosely.app.domain.ItemFormErrors
 import com.dosely.app.reminders.NotificationPermissionGate
+import com.dosely.app.reminders.ReminderPlatform
 import com.dosely.app.ui.navigation.FormSection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +55,17 @@ class ItemFormViewModel(
     initialSection: FormSection,
     private val repository: ItemRepository,
     private val notificationPermission: NotificationPermissionGate? = null,
+    private val platform: ReminderPlatform? = null,
 ) : ViewModel() {
+
+    private val _notificationsEnabled = MutableStateFlow(platform?.notificationsEnabled() ?: true)
+
+    /** Whether Android allows Dosely's notifications; re-read on every resume, e.g. on return from settings (AC 2.3.3). */
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
+    fun refreshNotificationAccess() {
+        _notificationsEnabled.value = platform?.notificationsEnabled() ?: true
+    }
 
     private val _uiState = MutableStateFlow(
         ItemFormUiState(
@@ -213,7 +224,7 @@ class ItemFormViewModel(
     companion object {
         fun factory(container: AppContainer, itemId: Long?, initialSection: FormSection): ViewModelProvider.Factory =
             viewModelFactory {
-                initializer { ItemFormViewModel(itemId, initialSection, container.itemRepository, container.reminderCoordinator) }
+                initializer { ItemFormViewModel(itemId, initialSection, container.itemRepository, container.reminderCoordinator, container.reminderPlatform) }
             }
     }
 }

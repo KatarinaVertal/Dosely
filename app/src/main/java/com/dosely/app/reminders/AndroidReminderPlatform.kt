@@ -62,6 +62,9 @@ class AndroidReminderPlatform(context: Context) : ReminderPlatform {
     private val alarmManager: AlarmManager = this.context.getSystemService(AlarmManager::class.java)
     private val notifications: NotificationManagerCompat = NotificationManagerCompat.from(this.context)
 
+    /** Tags posted or cancelled a moment ago, which Android may not have applied yet (see [removeEmptyGroupSummaries]). */
+    private val recent = RecentNotificationTracker(System::currentTimeMillis)
+
     /** Creates (or updates) the two notification channels. Safe to call on every start. */
     fun createChannels() {
         notifications.createNotificationChannelsCompat(
@@ -248,17 +251,27 @@ class AndroidReminderPlatform(context: Context) : ReminderPlatform {
     )
 
     override fun cancelNotification(key: String) {
+        recent.cancelled(key)
         notifications.cancel(key, NOTIFICATION_ID)
-        removeEmptySummaries()
+        removeEmptyGroupSummaries()
     }
 
-    /** A summary whose group has no notification left is removed, so no empty group stays in the shade. */
-    private fun removeEmptySummaries() {
+    /**
+     * A summary whose group has no notification left is removed, so no empty group stays in the shade. Android applies
+     * a cancel asynchronously, so a child cancelled a moment ago can still be listed: [recent] makes every tag
+     * cancelled during the last seconds count as gone, however many were cancelled in one pass.
+     */
+    override fun removeEmptyGroupSummaries() {
         try {
             val active = context.getSystemService(NotificationManager::class.java)?.activeNotifications ?: return
-            for ((group, summaryTag) in listOf(GROUP_DOSE_REMINDERS to SUMMARY_TAG_DOSE_REMINDERS, GROUP_LOW_STOCK to SUMMARY_TAG_LOW_STOCK)) {
-                val hasChildren = active.any { it.notification.group == group && it.tag != summaryTag }
-                if (!hasChildren && active.any { it.tag == summaryTag }) notifications.cancel(summaryTag, NOTIFICATION_ID)
+            val activeTags = active.mapNotNull { it.tag }
+            for ((childPrefix, summaryTag) in listOf(
+                CHILD_PREFIX_DOSE to SUMMARY_TAG_DOSE_REMINDERS,
+                CHILD_PREFIX_STOCK to SUMMARY_TAG_LOW_STOCK,
+            )) {
+                if (summaryTag in activeTags && recent.children(activeTags, childPrefix).isEmpty()) {
+                    notifications.cancel(summaryTag, NOTIFICATION_ID)
+                }
             }
         } catch (e: RuntimeException) {
             Log.w(TAG, "Could not tidy notification group summaries", e)
@@ -268,6 +281,7 @@ class AndroidReminderPlatform(context: Context) : ReminderPlatform {
     @SuppressLint("MissingPermission") // Checked by the caller; a revoke in between is caught below.
     private fun notify(tag: String, notification: android.app.Notification) {
         try {
+            recent.posted(tag)
             notifications.notify(tag, NOTIFICATION_ID, notification)
         } catch (e: SecurityException) {
             Log.w(TAG, "Notification permission was revoked before posting", e)
@@ -315,6 +329,10 @@ class AndroidReminderPlatform(context: Context) : ReminderPlatform {
         const val GROUP_LOW_STOCK = "com.dosely.app.group.LOW_STOCK"
         const val SUMMARY_TAG_DOSE_REMINDERS = "summary:dose"
         const val SUMMARY_TAG_LOW_STOCK = "summary:stock"
+
+        /** Tag prefixes of the children of each group (the PlatformKeys notification keys). */
+        private const val CHILD_PREFIX_DOSE = "dose:"
+        private const val CHILD_PREFIX_STOCK = "stock:"
 
         private val previousDayFormat = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)
 
