@@ -44,7 +44,7 @@ Future date selection shows a read-only preview. For the empty Today screen, sho
 | Current-day unanswered dose at or after its time | Original time and item name. The status shows **Overdue** once the time has passed. | **Taken**, **Skip**, and **Remind later** if the item still has a schedule and dose reminders are enabled |
 | Recorded response | Original time, item name and a neutral **Taken** or **Missed** label. No red border and no reminder line. | **Undo** (outlined) during the 15-minute window; afterwards no action |
 | Yesterday | A separate section with the original date and time. Unanswered doses show **Overdue**. Answered doses follow the visibility rules in [SPEC.md](SPEC.md). | **Taken** and **Skip** for pending doses. **Undo** while available. |
-| Snoozed dose | Original time, status and **Reminder at {time}**, with **· Notifications off** while Android blocks dose notifications | As for an unanswered dose |
+| Snoozed dose | Original time, status and **Reminder at {time}**, with **· Notifications off** while Dosely's notifications are blocked (AC 2.3.3) | As for an unanswered dose |
 | Future date | **Tomorrow** or the weekday as title, the date and a chronological preview of scheduled doses. A dose answered before a time zone change moved it to this day shows its recorded status. | Date navigation |
 
 Show **Out of stock** alongside the dose status where applicable. Keep the original time on the card after **Remind later**.
