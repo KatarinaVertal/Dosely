@@ -71,8 +71,7 @@ Wait for its Verification Report.
 
 ## Step 4 — Hand off to the human
 Record the verification first. You are allowed to edit DESIGN.md for this
-and nothing else: add one row per run to Section 9.3 (and, in the final
-verification step, the matching "Recorded result" cells of Section 9.2).
+and nothing else: add one row per run to Section 9.3.
 Write only what the final Verification Report shows: the date, BASE plus
 "uncommitted diff of step N", the verifier's own commands and their actual
 results, and every check it reported as pending, marked pending. Write no

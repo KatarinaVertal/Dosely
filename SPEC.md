@@ -139,18 +139,8 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 
 ## 6. Out of Scope
 
-- **User registration, login, cloud storage, and synchronization.**
-- **iOS support and integrations with pharmacies or healthcare providers.**
-- **Medication and supplement advice**, including recommendations on what to take, how much to take, when to take it, and whether items can be taken together.
-- **Barcode scanning and automatic product identification.**
-- **Optional package photos and automatic text extraction** from packaging or leaflets.
-- **A dedicated dose history screen, statistics, and reports.**
-- **Flexible dose schedules**, such as selected weekdays, alternate days, or repeating cycles.
-- **Custom dose sizes**, such as defining a dose as half a tablet or 5 mL.
-- **Individual package tracking.** The MVP stores one total count of remaining doses per item.
-- **Automatic conversion of package quantities to doses.** Users enter the remaining dose count manually.
-- **Estimated refill dates.**
-- **Interface language switching.** The MVP uses English for screens, action labels, and notifications.
+The non-goals in [PROJECT.md](PROJECT.md) section 4 apply. In addition, the MVP does not include:
+
 - **Dark theme, accessibility work beyond ACC-1 to ACC-3 and a formal conformance assessment.**
 - **Automatically marking doses as missed.** A pending dose is displayed as **Overdue** after its scheduled time. Only selecting **Skip** marks it as **Missed**.
 - **Automatic repeat reminders for the same dose.** An unanswered or dismissed reminder is repeated only when the user selects **Remind later**. Each scheduled dose has its own reminder when dose reminders are enabled.
@@ -161,21 +151,21 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 |---|---|
 | Is a schedule required? | An item can be saved without a schedule for its notes or tracked supply. Scheduled doses appear in Today even with dose reminders off. |
 | What does Overdue mean? | Overdue is a display label for a Pending dose whose scheduled time has passed. Selecting Skip records Missed. |
-| When can a dose be snoozed? | **Remind later** is available at or after the scheduled time for a **Pending** dose scheduled for the current day, while the item has a schedule and its dose reminders are enabled. Repeated snoozes replace the previous snoozed reminder for that dose. |
-| What happens at midnight? | Unanswered doses appear in Today through the following day. A snooze set before midnight can fire after midnight and still refers to the original dose. Previous-day doses offer Taken and Skip. |
-| Can the user correct a dose response? | Undo is available in Today for 15 minutes after Taken or Skip, including responses made from a notification. It returns the dose to Pending and reverses any actual deduction unless the count was manually updated in the meantime, even if supply tracking was disabled or re-enabled. If the dose is past its normal display period, it disappears from Today after Undo. A previous-day dose answered before midnight and undone after midnight returns under Yesterday as Overdue and can be marked again. |
-| Does Undo restore a cancelled reminder? | The cancelled reminder stays cancelled. It also stays cancelled after the item's dose reminders are turned off and on again. The user can select Remind later again when available. |
-| What happens to Undo after a time zone change? | If the dose's date moves to a future day, the dose leaves the main Today view and appears only in that day's read-only preview with its recorded status. Undo is unavailable while the dose belongs to a future day, even within the original 15 minutes. The recorded response and any cancelled reminder stay unchanged. |
-| Does the app tell the user about a time zone change? | Yes. The next time Today is shown after Dosely detects the change, a brief non-blocking message says “Your time zone changed. Your dose schedule may have shifted.” It appears once and disappears on its own. |
+| When can a dose be snoozed? | From the scheduled time of a current-day dose, while its item has a schedule and reminders on; a new snooze replaces the previous one (AC 3.2.2). |
+| What happens at midnight? | Unanswered doses stay visible under Yesterday through the following day, and a snooze set before midnight still refers to the original dose (AC 3.1.4, 3.2.3, 3.2.4). A selected later date stays selected (AC 3.1.2). |
+| Can the user correct a dose response? | Yes, with Undo in Today for 15 minutes (AC 3.2.7, 3.2.8); stock is restored under AC 4.3.3. |
+| Does Undo restore a cancelled reminder? | No, also not after the item's reminders are turned off and on again (AC 3.2.8). |
+| What happens to Undo after a time zone change? | It is unavailable while the dose belongs to a future day (AC 3.2.8, time zone change). |
+| Does the app tell the user about a time zone change? | Yes, once, with a brief message on Today (AC 2.3.5). |
 | How is supply measured? | The user manually enters a count of remaining doses per item. Taken deducts one when possible, with a minimum count of zero. |
-| When does a low stock notification fire? | It fires when a tracked item with a schedule first qualifies as Low stock. A lower count, a new schedule, or a threshold change can trigger that transition. |
-| What happens at zero stock? | A scheduled item shows Out of stock and keeps its schedule and enabled reminders. Taken can still be recorded at zero. Reaching zero sends a stock notification only if it is a new transition into Low stock. |
-| What happens when a new item has the same name as an existing one? | **Add Item** asks for confirmation before saving. The name check ignores letter case and leading and trailing whitespace. **Add anyway** creates a separate item, and **Cancel** returns to the filled form. Editing an existing item does not show the dialog. |
-| Can an item be saved without supply data? | Yes. Supply tracking is off by default and independent of dose reminders. Disabling it preserves the last saved values for review when re-enabled. |
-| Are doses created retroactively when a schedule is first saved? | No. Only doses whose scheduled time has not passed are created. |
-| What happens when a schedule is edited or removed? | Already elapsed doses and recorded Taken or Missed doses are preserved under the Today, Yesterday, and Undo rules. Removed future pending doses and their reminders are cancelled. New doses are not created retroactively. |
-| What happens after a device restart? | Future dose reminders and unexpired snoozed reminders are restored automatically. Missed reminder deliveries are not replayed. |
-| Which interface languages does the MVP support? | English for the interface and notifications. Switching between English and Slovak is a possible future feature. |
+| When does a low stock notification fire? | When a tracked item with a schedule newly qualifies as Low stock (AC 4.4.1–4.4.3). |
+| What happens at zero stock? | The item shows Out of stock and keeps its schedule, reminders and dose actions (AC 3.1.5, 4.3.1, 4.4.3). |
+| What happens when a new item has the same name as an existing one? | **Add Item** asks for confirmation; editing does not (AC 1.1.4). |
+| Can an item be saved without supply data? | Yes (AC 4.1.3, 4.1.4). |
+| Are doses created retroactively when a schedule is first saved? | No (AC 2.1.3). |
+| What happens when a schedule is edited or removed? | Elapsed and answered doses are kept; future pending doses of removed times are removed (AC 2.2.1, 2.2.2). |
+| What happens after a device restart? | Future reminders and unexpired snoozes are restored; passed ones are not replayed (AC 2.3.6, 2.3.7). |
+| Which interface languages does the MVP support? | English (section 5); switching languages is a non-goal ([PROJECT.md](PROJECT.md) section 4). |
 | Does the app detect a turned-off dose reminder notification channel? | No. This is an accepted limitation of the MVP: the notice and the suffix follow only the app-level notification setting (AC 2.3.3). |
 
 

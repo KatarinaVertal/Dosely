@@ -31,7 +31,7 @@ The layouts include changes approved on 2026-12-13 that are not implemented yet:
 | Card actions | **Taken** (filled), **Skip** (outlined), and **Remind later** (text button) when available. A recorded response can show **Undo** (outlined) during its 15-minute window. Buttons wrap when space is short. |
 | Snooze confirmation | A brief snackbar above the bottom navigation after **Remind later** |
 | Yesterday | Separate section when there are eligible prior-day doses. Show original date and time with applicable actions. |
-| Time zone notice | After a time zone change, a brief snackbar above the bottom navigation: “Your time zone changed. Your dose schedule may have shifted.” Shown once, the next time Today is shown. It has no action, disappears on its own and does not block the screen. |
+| Time zone notice | A brief snackbar above the bottom navigation, without an action (AC 2.3.5) |
 | Bottom navigation | **Today** · My Items · Refills |
 
 Future date selection shows a read-only preview. For the empty Today screen, show **No scheduled doses**, “Add an item with a daily schedule to see your upcoming doses here.”, and **Go to My Items** below the mini calendar. The mini calendar is always shown, also on the first launch with no data, and selecting another day works there; another selected day without doses shows “No doses scheduled for this day.”, and the current day without doses, while other doses exist, shows “No doses scheduled for today.”
@@ -116,7 +116,7 @@ On Edit, the sections that are not expanded on entry can be opened by the user; 
 
 ### Discard changes dialog
 
-Shown when a changed form is left through the back arrow, system Back or **Cancel** (AC 1.3.2). Expanding sections or restoring a value is not a change.
+Shown when a changed form is left (AC 1.3.2).
 
 | Area | Layout |
 |---|---|
@@ -125,14 +125,14 @@ Shown when a changed form is left through the back arrow, system Back or **Cance
 
 ### Duplicate name dialog (Add Item)
 
-Shown after **Save item** when the form is otherwise valid and an existing item has the same name. The comparison ignores letter case and leading and trailing whitespace. Edit Item never shows this dialog.
+Shown after **Save item** when the form is otherwise valid and the name matches an existing item (AC 1.1.4).
 
 | Area | Layout |
 |---|---|
 | Message | You already have an item named ‘{name}’. Add another one? (`{name}` is the entered name without leading and trailing whitespace.) |
 | Actions | **Cancel** and **Add anyway** |
 
-**Cancel** closes the dialog and keeps the Add Item form with all entered values. **Add anyway** saves a new, separate item and returns to **My Items**. A name with no match saves immediately without the dialog.
+After **Add anyway**, the app returns to **My Items**; the other outcomes are in AC 1.1.4.
 
 ## Refills
 
