@@ -6,7 +6,7 @@ People who take medications or dietary supplements need an easy way to see when 
 
 ## 2. Who Are My Users?
 
-Dosely is for people who want a simple way to manage their medication and supplement routines, receive reminders, and keep track of how many doses they have left.
+Dosely is for people who want a simple way to manage their medication and supplement routines, receive reminders, and keep track of how many doses they have left. It is also for people who want a digital list of the medications and supplements they have at home, including items they are not currently taking.
 
 ## 3. How Do I Want to Solve the Problem? (MVP)
 
