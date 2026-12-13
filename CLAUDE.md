@@ -36,6 +36,7 @@ Update a date only after you have run the command and seen it succeed. A build w
 
 ## Working rules
 
+- Before changing code, check the implementation status in DESIGN.md section 10: the documents describe approved changes that may not be implemented yet.
 - Change application code only when asked. Implement DESIGN.md section 10 one step at a time, for example with `/implement DESIGN.md 14`, which needs a clean Git tree.
 - Do not commit, push or merge unless asked.
 - Use the texts in WIREFRAMES.md; change the table together with the code.

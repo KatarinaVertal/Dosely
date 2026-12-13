@@ -4,7 +4,7 @@ This document specifies the Android MVP described in [PROJECT.md](PROJECT.md). F
 
 This document defines behaviour and when a message appears. The exact English interface texts are listed in [WIREFRAMES.md](WIREFRAMES.md#user-facing-texts); texts quoted here must match that table.
 
-Requirements added on 2026-12-13 are not implemented yet: AC 1.3.2, 2.3.8 and 3.2.9, the additions to AC 1.3.1, 2.1.1 and 3.1.2, and ACC-1 to ACC-3. Status is tracked in [DESIGN.md](DESIGN.md) section 9.
+Requirements added on 2026-12-13 are not implemented yet: AC 1.3.2, 2.3.8 and 3.2.9, the additions to AC 1.3.1, 2.1.1 and 3.1.2, and ACC-1 to ACC-3. Status is tracked in [DESIGN.md](DESIGN.md) sections 9.2 and 10.
 
 ## 1. Problem
 
