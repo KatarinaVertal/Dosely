@@ -180,4 +180,4 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 
 ## 8. Open Questions
 
-None at this time.
+- **Should the notice of AC 2.3.3 also appear when only the dose reminder notification channel is turned off?** Not decided. It does not block steps 14–19, which keep the current app-level check ([DESIGN.md](DESIGN.md) section 8).

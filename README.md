@@ -2,7 +2,7 @@
 
 Dosely is an offline Android app for keeping a daily routine of medications and supplements. It shows which doses are due today, sends a reminder for each one, records what you took, and tracks how many doses you have left.
 
-> **Status:** Android test preview, version 0.1.0. Requires Android 8.0 (API 26) or newer. Version 0.1.0 was built against the first 50 acceptance criteria and checked on an API 37 emulator; results for each criterion are not recorded in this repository ([DESIGN.md](DESIGN.md) section 9.3). Other Android versions (API 26–36) have not been checked; compatibility is still **open**. Usability changes specified on 2026-12-13 are **not implemented yet**.
+> **Status:** Android test preview, version 0.1.0. Requires Android 8.0 (API 26) or newer. Version 0.1.0 was built against the first 50 acceptance criteria and checked on an API 37 emulator; results for each criterion are not recorded in this repository ([DESIGN.md](DESIGN.md) section 9.3). Other Android versions (API 26–36) have not been checked; compatibility is still **open**. The documentation revision of 13 December 2026 contains approved changes that are **not implemented yet** ([DESIGN.md](DESIGN.md) section 10, steps 14–19); it is not a new release of the app.
 
 Dosely does not give medical advice. You enter your own items and times, and the app only reminds you and keeps count.
 
@@ -60,7 +60,7 @@ To build the debug APK from the command line instead:
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
-On Android 13 and later, Dosely asks for the notification permission when you first save a scheduled item. For exact reminder times, allow **Alarms & reminders** for the app in the system settings; without it Android may deliver reminders a few minutes late.
+On Android 13 and later, Dosely asks for the notification permission, if it is missing, after you save an item with dose reminders on or with supply tracking. For exact reminder times, allow **Alarms & reminders** for the app in the system settings; without it Android may deliver reminders a few minutes late.
 
 ## Tests
 

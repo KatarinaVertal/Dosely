@@ -23,8 +23,8 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 
 | Purpose | Command | Last known success |
 |---|---|---|
-| Debug APK | `.\gradlew.bat :app:assembleDebug` | 2026-12-07 (APK timestamp) |
-| Unit tests | `.\gradlew.bat :app:testDebugUnitTest` | 2026-12-07, 115 tests |
+| Debug APK | `.\gradlew.bat :app:assembleDebug` | 2026-12-13 |
+| Unit tests | `.\gradlew.bat :app:testDebugUnitTest` | 2026-12-13, 115 tests |
 | Instrumented tests (emulator or device) | `.\gradlew.bat :app:connectedDebugAndroidTest` | 2026-12-07, stored result covers only `ItemManagementUiTest` (23 tests) |
 
 Update a date only after you have run the command and seen it succeed. A build with `--offline` failed on 2026-12-13 because a plugin was not in the Gradle cache.
