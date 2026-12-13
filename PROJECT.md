@@ -17,7 +17,7 @@ Dosely will be an Android app that allows users to:
 - Browse, search by name, and filter items by category in **My Items**. Open an item to review or edit its details, notes, schedule, reminder settings, and supply settings. Items can be saved without a schedule.
 - Set and edit one or more distinct dose times that repeat daily. Enable or disable local dose reminders for each scheduled item. When enabled, each scheduled dose has its own reminder.
 - View today's scheduled doses and their statuses in chronological order in **Today**, including doses for items with reminders turned off. Preview the next few days and review unanswered doses from yesterday.
-- Respond to each scheduled dose independently using **Taken** or **Skip** in **Today** or from its notification. **Skip** records the dose as **Missed**. **Remind later** snoozes a pending dose scheduled for the current day for 15 minutes when its reminders are enabled.
+- Respond to each scheduled dose independently using **Taken** or **Skip** in **Today** or from its notification. **Skip** records the dose as **Missed**. **Remind later** snoozes a pending dose scheduled for the current day for 15 minutes, from its scheduled time on, while the item has a schedule and its reminders are enabled.
 - See unanswered doses as **Overdue** once their scheduled time has passed. Dismissing a notification leaves the dose **Pending** and keeps its actions available in **Today**.
 - Use **Undo** in **Today** within 15 minutes of recording **Taken** or **Skip**, whether the response was recorded in the app or from a notification.
 - Optionally track an item's supply by manually entering the number of remaining doses and setting a low stock threshold. Browse and update tracked counts in **Refills** and see the same saved count in the item details.
@@ -44,7 +44,7 @@ See [SPEC.md](SPEC.md) for acceptance criteria, including how snoozed reminders 
 - **Estimated refill dates.** The MVP uses a low stock threshold set by the user. A future version could estimate a refill date from the remaining dose count and schedule.
 - **Optional package photos.** A future version could let users attach a photo to recognize an item more easily in My Items and Refills.
 - **Automatic text extraction from packaging and leaflets.** A future version could prefill item details or transcribe instructions for the user to review and edit before saving.
-- **Interface language switching.** The MVP uses English for screens, action labels, and notifications. A future version could let users switch between English and other language (for example Slovak).
+- **Interface language switching.** The MVP uses English for screens, action labels, and notifications. A future version could let users switch between English and another language (for example Slovak).
 
 
 ## 5. What Technologies Do I Need?
@@ -169,7 +169,7 @@ As a user, I want to respond to a scheduled dose from the app or its notificatio
 
 - Apply **Taken**, **Skip**, and **Remind later** only to the selected dose.
 - Save **Taken** or **Missed** locally and cancel any pending reminder for that dose.
-- Offer **Remind later** for pending doses scheduled for the current day when reminders are enabled. Snooze the reminder for 15 minutes and keep only the latest snoozed reminder for that dose. Confirm the new reminder time and show it on the dose.
+- Offer **Remind later** for pending doses scheduled for the current day, from their scheduled time on, while the item has a schedule and its reminders are enabled. Snooze the reminder for 15 minutes and keep only the latest snoozed reminder for that dose. Confirm the new reminder time and show it on the dose.
 - Keep a reminder snoozed before midnight linked to the original dose. Offer **Taken** and **Skip** for previous-day doses, including from a snoozed notification delivered after midnight.
 - Keep the dose **Pending** if the user dismisses its notification without selecting an action.
 - Offer **Undo** in **Today** for 15 minutes after **Taken** or **Skip**, including responses made from notifications. Restore **Pending** without recreating a cancelled reminder.

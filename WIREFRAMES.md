@@ -207,7 +207,7 @@ The exact English texts of the app. [SPEC.md](SPEC.md) defines when they appear.
 | Item without a schedule | No schedule · **Add schedule** | 1.3.1 |
 | Reminder switch (**New** switch) | Dose reminders · On · Off | 2.3.8 |
 | Notifications blocked | Notifications are turned off · **Open settings** | 2.3.3 |
-| Stock status | Low stock · Out of stock | 4.2.4 |
+| Stock status | Low stock · Out of stock | — |
 | Tracking off | Supply tracking is off | 4.1.2 |
 | Quick count action | Update count | 4.2.3 |
 | Delete action | Delete item | 1.4.1 |

@@ -2,7 +2,7 @@
 
 Dosely is an offline Android app for keeping a daily routine of medications and supplements. It shows which doses are due today, sends a reminder for each one, records what you took, and tracks how many doses you have left.
 
-> **Status:** Android test preview, version 0.1.0. Requires Android 8.0 (API 26) or newer. Version 0.1.0 was built against the first 50 acceptance criteria and checked on an API 37 emulator; results for each criterion are not recorded in this repository ([DESIGN.md](DESIGN.md) section 9.3). Other Android versions (API 26–36) have not been checked; compatibility is still **open**. The documentation revision of 13 December 2026 contains approved changes that are **not implemented yet** ([DESIGN.md](DESIGN.md) section 10, steps 14–19); it is not a new release of the app.
+> **Status:** Android test preview, version 0.1.0. Requires Android 8.0 (API 26) or newer. Version 0.1.0 was built against the first 50 acceptance criteria. Recorded evidence ([DESIGN.md](DESIGN.md) section 9.3): 115 JVM unit tests passed (2026-12-07, commit not recorded, and again 2026-12-13 at commit `cb06302`), the 23 instrumented tests of `ItemManagementUiTest` passed on an API 37 emulator (2026-12-07), a manual walkthrough on an API 37 emulator (2026-12-13) checked no criterion formally, and device trials on API 37 covered the notification group summary fix. Of the acceptance criteria, only AC 1.1.4 has a recorded result (section 9.2); the other instrumented tests and the device checks of reminders have none. Other Android versions (API 26–36) have not been checked; compatibility is still **open**. The documentation revision of 13 December 2026 contains approved changes that are **not implemented yet** ([DESIGN.md](DESIGN.md) section 10, steps 14–19); it is not a new release of the app.
 
 Dosely does not give medical advice. You enter your own items and times, and the app only reminds you and keeps count.
 
@@ -14,7 +14,7 @@ Dosely does not give medical advice. You enter your own items and times, and the
 This is a **test version for Android**, built as a debug APK. It is not a store release.
 
 - **Minimum Android version:** 8.0 (API 26).
-- **Checked:** on an API 37 emulator only (results for each criterion are not recorded).
+- **Recorded runs:** unit tests, `ItemManagementUiTest` and a manual walkthrough on an API 37 emulator only (see the status above).
 - **Not checked:** other Android versions (API 26–36). The app may behave differently there, especially notifications and exact alarms.
 
 To install it on an Android phone:
@@ -33,7 +33,7 @@ The app is signed with a debug key, so installing a future release signed with a
 - **Today:** the doses of the current day in time order, a strip with previews of the next days, and unanswered doses from yesterday. A pending dose turns **Overdue** once its time has passed.
 - **Dose actions:** **Taken**, **Skip** (recorded as Missed) and **Remind later** (snooze for 15 minutes), from Today or from the notification. **Undo** works for 15 minutes after a response.
 - **Refills:** optional supply tracking with a count of remaining doses and a low stock threshold. Each **Taken** deducts one dose, never below zero. A notification appears when an item newly reaches **Low stock**: tracking is on, the item has a schedule and its count reaches or falls below the threshold. It is sent even when dose reminders for that item are off. There is no separate switch for low stock alerts yet.
-- **Reliable reminders:** reminders are restored after a restart, follow time zone changes (with a one-time notice on Today) and skip doses that came due while the phone was off.
+- **Reminders across restarts and time zone changes:** reminders are designed to be restored after a restart, to follow time zone changes (with a one-time notice on Today) and to skip doses that came due while the phone was off. No device result for these criteria is recorded yet ([DESIGN.md](DESIGN.md) section 9.2).
 - **Local only:** no account, no cloud, no internet connection. Everything is stored on the device.
 
 ## Tech stack
@@ -87,7 +87,7 @@ Accounts and login, cloud sync, iOS, pharmacy or healthcare integrations, dose h
 
 ## Known limitations
 
-- The checks were run only on an API 37 emulator. API 26–36 have not been checked; verification on API 26–33 is still required to call the MVP complete.
+- All recorded runs used an API 37 emulator or the JVM. API 26–36 have not been checked; verification on API 26–33 is still required to call the MVP complete.
 - Inexact reminder timing without the exact-alarm permission has not been measured on a real phone.
 - A reminder that came due more than 60 minutes ago, or while the phone was off, is not delivered late. The dose stays in Today as Overdue.
 

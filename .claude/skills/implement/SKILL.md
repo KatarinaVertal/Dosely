@@ -13,7 +13,8 @@ as already present in the codebase, and to leave later steps alone.
 If `$2` is not given, the scope is the whole document.
 
 You do NOT write code or review code yourself. You delegate to two
-subagents and route work between them based on their reports.
+subagents and route work between them based on their reports. Your only
+file edit is the verification record in Step 4.
 
 ## Step 0 — Validate the input
 Read the design document and its sibling documents: PROJECT.md for MVP scope,
@@ -69,7 +70,18 @@ Wait for its Verification Report.
   user; do not attempt to fix the design yourself.
 
 ## Step 4 — Hand off to the human
-Produce a pull-request description containing: a summary of the change,
+Record the verification first. You are allowed to edit DESIGN.md for this
+and nothing else: add one row per run to Section 9.3 (and, in the final
+verification step, the matching "Recorded result" cells of Section 9.2).
+Write only what the final Verification Report shows: the date, BASE plus
+"uncommitted diff of step N", the verifier's own commands and their actual
+results, and every check it reported as pending, marked pending. Write no
+result from the Implementation Report alone. The verifier stays read-only,
+and the implementer does not edit these records. The record is part of the
+step's change: leave it in the working tree with the code so that it goes
+into the same final commit of the step.
+
+Then produce a pull-request description containing: a summary of the change,
 a link to the design document, the final Verification Report, and any
 deviations from the plan. Do not merge. Do not push without being asked.
 

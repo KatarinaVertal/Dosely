@@ -17,6 +17,8 @@ Rules:
 - Run the full test suite and the build before finishing. Fix what you
   broke. Do not disable, skip or delete failing tests.
 - Do not touch unrelated code, formatting or dependencies.
+- Do not edit the verification records in DESIGN.md Sections 9.2 and
+  9.3; the orchestrator writes them after verification.
 
 Finish with an Implementation Report in exactly this format:
 
