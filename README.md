@@ -2,7 +2,7 @@
 
 Dosely is an offline Android app for keeping a daily routine of medications and supplements. It shows which doses are due today, sends a reminder for each one, records what you took, and tracks how many doses you have left.
 
-> **Status:** Android test preview, version 0.1.0. Requires Android 8.0 (API 26) or newer. All 50 acceptance criteria were verified on an API 37 emulator. Compatibility with API 26–33 is still **open**.
+> **Status:** Android test preview, version 0.1.0. Requires Android 8.0 (API 26) or newer. Version 0.1.0 was built against the first 50 acceptance criteria and checked on an API 37 emulator; results for each criterion are not recorded in this repository ([DESIGN.md](DESIGN.md) section 9.3). Other Android versions (API 26–36) have not been checked; compatibility is still **open**. Usability changes specified on 2026-12-13 are **not implemented yet**.
 
 Dosely does not give medical advice. You enter your own items and times, and the app only reminds you and keeps count.
 
@@ -14,8 +14,8 @@ Dosely does not give medical advice. You enter your own items and times, and the
 This is a **test version for Android**, built as a debug APK. It is not a store release.
 
 - **Minimum Android version:** 8.0 (API 26).
-- **Verified:** on an emulator with API 37.
-- **Not verified yet:** Android 8.0 to 13 (API 26–33). The app may behave differently there, especially notifications and exact alarms.
+- **Checked:** on an API 37 emulator only (results for each criterion are not recorded).
+- **Not checked:** other Android versions (API 26–36). The app may behave differently there, especially notifications and exact alarms.
 
 To install it on an Android phone:
 
@@ -77,8 +77,9 @@ The first command runs the JVM unit tests. The second runs the instrumented test
 |---|---|
 | [PROJECT.md](PROJECT.md) | Problem, users, MVP scope, non-goals, epics and user stories |
 | [SPEC.md](SPEC.md) | Acceptance criteria |
-| [WIREFRAMES.md](WIREFRAMES.md) | Screens and navigation |
+| [WIREFRAMES.md](WIREFRAMES.md) | Screens, navigation, mockups and user-facing texts |
 | [DESIGN.md](DESIGN.md) | Data model, alarms and notifications, verification strategy, implementation order, accepted trade-offs |
+| [CLAUDE.md](CLAUDE.md) | Commands and working rules for AI coding agents |
 
 ## Not in the MVP
 
@@ -86,7 +87,7 @@ Accounts and login, cloud sync, iOS, pharmacy or healthcare integrations, dose h
 
 ## Known limitations
 
-- Android 8.0 to 13 (API 26–33) has not been verified, so this condition for calling the MVP complete is still open. The checks were run only on an API 37 emulator.
+- The checks were run only on an API 37 emulator. API 26–36 have not been checked; verification on API 26–33 is still required to call the MVP complete.
 - Inexact reminder timing without the exact-alarm permission has not been measured on a real phone.
 - A reminder that came due more than 60 minutes ago, or while the phone was off, is not delivered late. The dose stays in Today as Overdue.
 

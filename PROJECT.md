@@ -96,7 +96,8 @@ As a user, I want to edit an item's details and settings so that they reflect my
 
 - Open the edit form with the saved values.
 - Let users edit the name and category and add, edit, or clear optional notes.
-- Give users access to schedule, reminder, and supply settings from the item detail.
+- Give users access to schedule, reminder, and supply settings from the item detail, with a separate edit action for each section.
+- Ask before discarding unsaved changes in the add and edit forms.
 - Save changes locally and update the affected views.
 
 #### User Story 1.4 — Delete an item
@@ -140,6 +141,7 @@ As a user, I want to control reminders for each scheduled item so that I can cho
 **Tasks**
 
 - Save the reminder setting for each item and handle Android notification permissions.
+- Let users switch an item's reminders on or off directly in the item details.
 - Schedule a separate local notification for each due dose when reminders are enabled.
 - Cancel pending dose reminders, including snoozed reminders, when reminders are disabled. Keep the scheduled doses visible in **Today**.
 - Automatically restore future dose reminders and unexpired snoozed reminders after a device restart.
@@ -167,7 +169,7 @@ As a user, I want to respond to a scheduled dose from the app or its notificatio
 
 - Apply **Taken**, **Skip**, and **Remind later** only to the selected dose.
 - Save **Taken** or **Missed** locally and cancel any pending reminder for that dose.
-- Offer **Remind later** for pending doses scheduled for the current day when reminders are enabled. Snooze the reminder for 15 minutes and keep only the latest snoozed reminder for that dose.
+- Offer **Remind later** for pending doses scheduled for the current day when reminders are enabled. Snooze the reminder for 15 minutes and keep only the latest snoozed reminder for that dose. Confirm the new reminder time and show it on the dose.
 - Keep a reminder snoozed before midnight linked to the original dose. Offer **Taken** and **Skip** for previous-day doses, including from a snoozed notification delivered after midnight.
 - Keep the dose **Pending** if the user dismisses its notification without selecting an action.
 - Offer **Undo** in **Today** for 15 minutes after **Taken** or **Skip**, including responses made from notifications. Restore **Pending** without recreating a cancelled reminder.

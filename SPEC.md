@@ -2,6 +2,10 @@
 
 This document specifies the Android MVP described in [PROJECT.md](PROJECT.md). Feature IDs match the user story numbers in [PROJECT.md](PROJECT.md).
 
+This document defines behaviour and when a message appears. The exact English interface texts are listed in [WIREFRAMES.md](WIREFRAMES.md#user-facing-texts); texts quoted here must match that table.
+
+Requirements added on 2026-12-13 are not implemented yet: AC 1.3.2, 2.3.8 and 3.2.9, the additions to AC 1.3.1, 2.1.1 and 3.1.2, and ACC-1 to ACC-3. Status is tracked in [DESIGN.md](DESIGN.md) section 9.
+
 ## 1. Problem
 
 People who take medications or dietary supplements may forget when a dose is due or be unsure whether they have already taken it. Paper notes and pill organizers can help people keep track, but they do not provide a reminder when a dose is due.
@@ -54,12 +58,13 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 - **AC 1.2.3** — The user can search for items by name in **My Items**. Search is case-insensitive, supports partial matches, and updates the results as the user types.
 - **AC 1.2.4** — Search works together with the selected category filter. Clearing the search restores all items matching the selected category. If no items match the search and category filter, display **No matching items**.
 - **AC 1.2.5** — Each item row in **My Items** shows the item's name, category, next scheduled time or **No schedule**, and a notes indicator when notes are present. For scheduled items, a filled bell indicates that dose reminders are enabled and a crossed-out bell indicates that they are disabled. No bell is shown for an item without a schedule. Remaining doses are shown only when supply tracking is enabled. Selecting the row opens Item Details. 
-- **AC 1.3.1** — The edit form shows saved values. The user can update the item, add or clear notes, and access schedule, reminder, and supply settings from the item details. Saved changes remain visible after reopening the app.
+- **AC 1.3.1** — The edit form shows saved values. The user can update the item, add or clear notes, and access schedule, reminder, and supply settings from the item details. Item Details offers one edit action for each section: **Basic information**, **Daily schedule** and **Supply tracking**. Each opens the edit form with only that section expanded; **Basic information** includes the notes, and the other sections can be expanded. For an item without a schedule, **Add schedule** replaces the edit action of **Daily schedule**. The supply edit action is always offered; the quick **Update count** action is offered only while supply tracking is enabled. Saving returns to Item Details. Saved changes remain visible after reopening the app.
+- **AC 1.3.2** — In Add Item and Edit Item, the back arrow, the system Back action and **Cancel** behave the same. If the form differs from its state when it was opened, the app asks **Discard changes?** with **Keep editing** and **Discard**. Expanding or collapsing a section, or restoring an original value, is not a change. An unchanged form closes without asking. **Keep editing** keeps the form and its values. **Discard** closes the form without saving.
 - **AC 1.4.1** — Cancelling deletion leaves the item in place. Confirming deletion removes it from **My Items**, **Today**, and **Refills** where applicable and cancels its pending reminders.
 
 ### 2. Set up schedules and reminders
 
-- **AC 2.1.1** — Saving 06:00 and 22:00 produces two separate scheduled doses at those times each day. The same time cannot be saved twice for one item.
+- **AC 2.1.1** — Saving 06:00 and 22:00 produces two separate scheduled doses at those times each day. The same time cannot be saved twice for one item. Dose times are listed in chronological order, in the form also directly after a time is added.
 - **AC 2.1.2** — An item saved without a schedule appears in **My Items** and, if supply tracking is enabled, in **Refills** under **No schedule**. It creates no new scheduled doses and does not appear in upcoming-day previews. It appears in **Today** only if previously scheduled doses are preserved under AC 2.2.1, with their applicable dose actions. The user can still update its tracked supply manually.
 - **AC 2.1.3** — Creating a schedule does not create doses retroactively. For example, saving 08:00 and 20:00 at 14:00 creates only the 20:00 dose for the current day. Both doses appear on subsequent days.
 - **AC 2.2.1** — Adding, changing, or removing a dose time updates the affected future doses and their reminders. Existing doses whose scheduled time has passed and doses already marked as **Taken** or **Missed** are preserved according to the existing Today, Yesterday, and Undo rules. Future pending doses associated with removed dose times are removed and their reminders are cancelled. Newly added dose times do not create doses retroactively. Schedule changes do not directly modify the remaining supply.
@@ -71,11 +76,12 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 - **AC 2.3.5** — Daily dose times follow the device's current local time. When the device's time zone changes, future dose reminders are rescheduled to match the saved local dose times. The next time **Today** is shown after Dosely detects the change, it shows a brief message once: “Your time zone changed. Your dose schedule may have shifted.” The message disappears on its own and does not block the app.
 - **AC 2.3.6** — After a device restart, the app automatically restores future dose reminders and unexpired snoozed reminders using locally stored data, subject to Android permissions and system restrictions. The user does not need to configure reminders again.
 - **AC 2.3.7** — Dose reminders, including snoozed reminders, whose delivery time passed while the device was turned off are not delivered retroactively. Unanswered doses are displayed as **Overdue** according to the existing Today display rules.
+- **AC 2.3.8** — For an item with a schedule, Item Details has a **Dose reminders** switch that shows **On** or **Off**. A change is saved at once, without a **Save** action, and has the same effect as the switch in the form: turning it off cancels pending and snoozed reminders (AC 2.3.2), and turning it on plans the eligible future reminders without restoring a cancelled snooze. Turning the switch on asks for the notification permission if it is not yet granted. While notifications are disabled, the notice of AC 2.3.3 appears below the switch. If the change cannot be saved, the switch keeps its previous state and the app shows **Your change wasn't saved. Try again.** An item without a schedule has no switch.
 
 ### 3. Track scheduled doses
 
 - **AC 3.1.1** — **Today** opens on the current day and lists its doses by scheduled time. Each dose shows its item name, time, and status. Doses for items with reminders off are included.
-- **AC 3.1.2** — In Today, the user can select any of the next five calendar days to view that day’s dose schedule. Each future day is a read-only preview with no dose actions.
+- **AC 3.1.2** — In Today, the user can select any of the next five calendar days to view that day’s dose schedule. Each future day is a read-only preview with no dose actions. The screen title names the selected day and the date appears below it: **Today** with weekday and date, **Tomorrow** with weekday and date, and for later days the weekday name with the date. The bottom tab stays **Today**. The title follows the calendar after midnight.
 - **AC 3.1.3** — A **Pending** dose whose scheduled time has passed is shown as **Overdue**. Its stored status remains **Pending**, and the applicable dose actions remain available.
 - **AC 3.1.4** — At midnight, an unanswered dose remains **Pending**. On the following day, it appears as **Overdue** under **Yesterday**, with its original date and time. If the user selects **Taken** or **Skip** from that section, the dose remains visible there until the end of the day with its updated status (**Taken** or **Missed**). An unanswered dose disappears from **Today** at the end of that day without being marked **Missed** or changing the supply. The **Yesterday** section is visible only while it contains a dose.
 - **AC 3.1.5** — A scheduled dose remains visible in **Today** when its tracked supply is zero and shows **Out of stock**. Its schedule and enabled reminders remain active.
@@ -89,6 +95,7 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 - **AC 3.2.8** — Selecting **Undo** within the window returns the dose to **Pending**. If its scheduled time has passed, it appears as **Overdue**. **Undo** leaves any cancelled reminder cancelled. The user can select **Remind later** again if available. Once the window expires, the recorded response is final. If the dose no longer meets the display rules in AC 3.1.4 after **Undo**, it is removed from **Today** immediately.
   - **Yesterday exception:** If the user selects **Undo** after midnight for a previous-day dose answered before midnight, the dose returns to **Pending** and appears under **Yesterday** as **Overdue** with its original date and time. The user can then mark it again with **Taken** or **Skip**. Its original reminder stays cancelled, also after the item's dose reminders are turned off and on again. A dose from an earlier day than yesterday is removed from **Today** after **Undo**.
   - **Time zone change:** If a time zone change moves the date of an answered dose to a future day, the dose leaves the main **Today** view. It appears only in the preview of that day, with its recorded status and no actions. While the dose belongs to a future day, **Undo** is unavailable, even if time remains in its original 15-minute window. The time zone change itself does not change the recorded response or restore a cancelled reminder. **Today** shows no extra section or notice for this dose and does not show its date in the previous zone.
+- **AC 3.2.9** — After **Remind later** in **Today**, the app shows **Reminder snoozed until {time}**. The dose card keeps its original time and adds **Reminder at {time}**, in the device's 12-hour or 24-hour format; the line also appears for a snooze made from a notification, and the same rules for showing, updating and removing it apply wherever the snooze was made. A new snooze updates the time. While Android blocks Dosely's dose notifications, the message also says that notifications are turned off and the card line ends with **· Notifications off**; this suffix follows the current permission state, also after returning from system settings. The line remains after leaving the screen and restarting the app. It disappears when the dose is answered (**Undo** does not restore it), when the item's reminders are turned off or its schedule is removed, and once the reminder time has passed.
 
 ### 4. Track supply and refills
 
@@ -118,6 +125,18 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 - Dose times repeat daily. **Remind later** uses a fixed 15-minute delay. **Undo** has a separate 15-minute window.
 - The MVP uses English for screens, action labels, and notifications. Item names and notes can be entered in any language.
 
+### Accessibility (Today, Item Details, Add Item and Edit Item)
+
+- **ACC-1** — At 200% font size nothing is cut off or overlaps and every action stays reachable, if necessary by scrolling. The layout may rearrange.
+- **ACC-2** — Icon-only controls have a description that names their action. Decorative icons need none.
+- **ACC-3** — With TalkBack the user can record a dose, edit an item, switch dose reminders and delete an item. The reminders switch announces its name and current state.
+- Touch targets are at least 48 dp, and dose and stock states are expressed in text, not by colour alone.
+
+### Privacy
+
+- App data is excluded from cloud backup and device transfer.
+- Notifications contain the item name. Whether it is visible on the lock screen follows the phone's notification settings; Dosely does not override them.
+
 ## 6. Out of Scope
 
 - **User registration, login, cloud storage, and synchronization.**
@@ -132,6 +151,7 @@ Dosely also doubles as a digital medicine cabinet. Users can list medications an
 - **Automatic conversion of package quantities to doses.** Users enter the remaining dose count manually.
 - **Estimated refill dates.**
 - **Interface language switching.** The MVP uses English for screens, action labels, and notifications.
+- **Dark theme, accessibility work beyond ACC-1 to ACC-3 and a formal conformance assessment.**
 - **Automatically marking doses as missed.** A pending dose is displayed as **Overdue** after its scheduled time. Only selecting **Skip** marks it as **Missed**.
 - **Automatic repeat reminders for the same dose.** An unanswered or dismissed reminder is repeated only when the user selects **Remind later**. Each scheduled dose has its own reminder when dose reminders are enabled.
 
